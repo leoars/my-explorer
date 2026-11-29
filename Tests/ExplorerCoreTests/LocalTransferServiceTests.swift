@@ -31,6 +31,22 @@ final class LocalTransferServiceTests: XCTestCase, @unchecked Sendable {
         try await service.transfer(sources: sources, to: destination, move: move, resolveConflict: { _ in choice })
     }
 
+    func testTransfersRunTogetherAndUndoTakesThemBackOneByOne() async throws {
+        let root = try fixture(); defer { clean(root) }
+        let left = try folder(root, "left"), right = try folder(root, "right")
+        let a = try file(root, "a.txt", "a"), b = try file(root, "b.txt", "b")
+        let service = LocalTransferService()
+        async let first = service.transfer(sources: [a], to: left, move: true, resolveConflict: { _ in .cancel })
+        async let second = service.transfer(sources: [b], to: right, move: false, resolveConflict: { _ in .cancel })
+        let results = try await (first, second)
+        XCTAssertEqual(results.0.map(\.lastPathComponent), ["a.txt"]); XCTAssertEqual(results.1.map(\.lastPathComponent), ["b.txt"])
+        _ = try await service.undo(); _ = try await service.undo()
+        XCTAssertEqual(try text(a), "a")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left.appendingPathComponent("a.txt").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: right.appendingPathComponent("b.txt").path))
+        let more = await service.canUndo
+        XCTAssertFalse(more)
+    }
     func testCopyHierarchyMetadataSymlinkAndUndo() async throws {
         let root = try fixture(); defer { clean(root) }
         let source = try folder(root, "Ação 日本語"), destination = try folder(root, "destination")

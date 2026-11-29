@@ -9,6 +9,7 @@
 "menu.navigate" = "Navigazione";
 "menu.language" = "Lingua";
 "language.system" = "Sistema";
+"command.new_window" = "Nuova finestra";
 "command.new_tab" = "Nuova scheda";
 "command.close_tab" = "Chiudi scheda";
 "command.cut_text" = "Taglia testo";
@@ -125,6 +126,7 @@
 "properties.folders.one" = "%@ cartella";
 "properties.folders.other" = "%@ cartelle";
 "properties.contents_format" = "%@, %@";
+"properties.multiple_kinds" = "Vari tipi";
 
 // Archive operation errors
 "archive.error.invalidSelection" = "Seleziona almeno un file o una cartella locale.";
@@ -218,6 +220,7 @@
 "deletion.count" = "%@ elementi nel piano";
 "deletion.partial" = "L’eliminazione è stata interrotta. Alcuni elementi potrebbero essere stati eliminati. Aggiorna l’elenco per verificare.";
 "deletion.changed" = "Gli elementi sono cambiati dopo la pianificazione. Prepara nuovamente l’eliminazione.";
+"deletion.permission_denied" = "Non hai il permesso di spostare questi elementi nel Cestino.";
 "cloud.empty" = "Nessuna connessione configurata. Usa Visualizza → Gestisci connessioni.";
 
 /* Local file preview pane */
@@ -602,6 +605,7 @@
 "view.mode.large_icons" = "Icone grandi";
 "view.mode.gallery" = "Galleria";
 "view.sort_by" = "Ordina per";
+"view.sort.group_order" = "Ordine predefinito";
 "view.sort.ascending" = "Crescente";
 "view.sort.descending" = "Decrescente";
 "command.new" = "Nuovo";

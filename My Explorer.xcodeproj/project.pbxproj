@@ -10,6 +10,24 @@
 	<string>60</string>
 	<key>objects</key>
 	<dict>
+		<key>FFFD69784F42B9F0BB517A05</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/AVIPlayableCopy.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>BA21673175D56255D46EDDE8</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>FFFD69784F42B9F0BB517A05</string>
+		</dict>
 		<key>A290476C71718BCDB8C8145C</key>
 		<dict>
 			<key>isa</key>
@@ -45,6 +63,24 @@
 			<string>PBXBuildFile</string>
 			<key>fileRef</key>
 			<string>80EC197D2D544BCC389AC775</string>
+		</dict>
+		<key>267458B4F6BB01DC127A5A01</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/AdministratorTrash.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>6F3FCBCD162929608BDF2EB5</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>267458B4F6BB01DC127A5A01</string>
 		</dict>
 		<key>144EDDE64E3D096B479848F7</key>
 		<dict>
@@ -333,6 +369,24 @@
 			<string>PBXBuildFile</string>
 			<key>fileRef</key>
 			<string>45E5D5C5F3D45BB975C79DAC</string>
+		</dict>
+		<key>A498157510650F60407E97FE</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/FileOperationsPanel.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>9F7CAAACD3AB4EE383442EA8</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>A498157510650F60407E97FE</string>
 		</dict>
 		<key>AD179E5439AD666B0B49E756</key>
 		<dict>
@@ -1177,8 +1231,10 @@
 			<integer>2147483647</integer>
 			<key>files</key>
 			<array>
+				<string>BA21673175D56255D46EDDE8</string>
 				<string>1CD0F3C8C7170F2B05F9EFC1</string>
 				<string>F54D2F64D966E6A5C2119B4F</string>
+				<string>6F3FCBCD162929608BDF2EB5</string>
 				<string>A1031CD675094847C96FD6A4</string>
 				<string>3EA4338DFF81F901948191B6</string>
 				<string>54563E084CDBF8BABE791F9A</string>
@@ -1195,6 +1251,7 @@
 				<string>C9EC85C2BD929D004F58B16B</string>
 				<string>F525066759988D2ED4CBDC7F</string>
 				<string>7E475A11B97E1F2231F009C0</string>
+				<string>9F7CAAACD3AB4EE383442EA8</string>
 				<string>705051FA1CF7D44044F286F3</string>
 				<string>5BE6159F9EAF202028A9F79F</string>
 				<string>E0995073B8446361C8A9434B</string>
@@ -1330,8 +1387,10 @@ fi
 			<string>PBXGroup</string>
 			<key>children</key>
 			<array>
+				<string>FFFD69784F42B9F0BB517A05</string>
 				<string>A290476C71718BCDB8C8145C</string>
 				<string>80EC197D2D544BCC389AC775</string>
+				<string>267458B4F6BB01DC127A5A01</string>
 				<string>144EDDE64E3D096B479848F7</string>
 				<string>D05139B320DB80C760C2558E</string>
 				<string>30DCF480A2DD046316A7C261</string>
@@ -1348,6 +1407,7 @@ fi
 				<string>8BD4086160DC2FAFA502EC61</string>
 				<string>E135ABBAD399905189ADC248</string>
 				<string>45E5D5C5F3D45BB975C79DAC</string>
+				<string>A498157510650F60407E97FE</string>
 				<string>AD179E5439AD666B0B49E756</string>
 				<string>335F4BB05A0C278A0ADFE853</string>
 				<string>0AD1300DEB1BF0D3474EB78F</string>

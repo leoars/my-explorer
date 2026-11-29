@@ -32,6 +32,31 @@ final class StorageDeletionServiceTests: XCTestCase, @unchecked Sendable {
         let trashed = await trash.values; XCTAssertEqual(trashed.map(\.path), [directory.path])
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path), "Injected Trash never touches real Trash")
     }
+    func testFolderWithLinksPipesAndAnUnreadableFolderGoesToTheTrashWhole() async throws {
+        let root = try fixture(), directory = root.appendingPathComponent("project")
+        let outside = root.appendingPathComponent("outside.txt"); try Data("kept".utf8).write(to: outside)
+        let locked = directory.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data().write(to: locked.appendingPathComponent("hidden"))
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("link"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(atPath: directory.appendingPathComponent("dangling").path, withDestinationPath: "missing")
+        XCTAssertEqual(mkfifo(directory.appendingPathComponent("pipe").path, 0o600), 0)
+        XCTAssertEqual(chmod(locked.path, 0), 0)
+        addTeardownBlock { chmod(locked.path, 0o700) }
+        let trash = RecordingTrash(), service = local(trash)
+        let plan = try await service.plan(sources: [directory], recursive: true)
+        // The folder, its three entries and the unreadable folder, which is not read into.
+        XCTAssertEqual(plan.itemCount, 5)
+        let result = try await service.execute(planID: plan.id) { _ in true }
+        XCTAssertEqual(result.completed.map(\.path), [directory.path])
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "kept")
+    }
+    func testPermissionRefusalsAreRecognized() {
+        XCTAssertTrue(SystemStorageTrash.isPermissionFailure(CocoaError(.fileWriteNoPermission)))
+        XCTAssertTrue(SystemStorageTrash.isPermissionFailure(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))])))
+        XCTAssertFalse(SystemStorageTrash.isPermissionFailure(CocoaError(.fileNoSuchFile)))
+    }
     func testPreviewTamperCannotReplaceStoredSnapshotAndPlanCannotReplay() async throws {
         let root = try fixture(); let file = root.appendingPathComponent("a"); try Data().write(to: file)
         let service = local(); let plan = try await service.plan(sources: [file])
@@ -73,7 +98,10 @@ final class StorageDeletionServiceTests: XCTestCase, @unchecked Sendable {
         try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: moved)
         await expect(.unsafePath) { _ = try await service.execute(planID: plan.id) { _ in true } }
         await expect(.unsafePath) { _ = try await service.plan(sources: [file]) }
-        await expect(.unsupportedEntry) { _ = try await service.plan(sources: [directory], recursive: true) }
+        // The link itself goes to the Trash, never what it points to.
+        let linkPlan = try await service.plan(sources: [directory], recursive: true)
+        XCTAssertEqual(linkPlan.itemCount, 1)
+        await service.discard(planID: linkPlan.id)
         await expect(.unsafePath) { _ = try await service.plan(sources: [URL(fileURLWithPath: "/")], recursive: true) }
     }
     func testManySelectedItemsPlanQuicklyWithTheirOwnLimitAndReportProgress() async throws {

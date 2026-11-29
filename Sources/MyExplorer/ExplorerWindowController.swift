@@ -144,6 +144,10 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     private enum SelectionNeed { case any, changeable, oneLocal, shareable }
     private(set) var visibleEntries: [FileEntry] = []
     private var inlineRename: (entry: FileEntry, field: NSTextField)?
+    /// The inline rename open is the naming of a folder New Folder just made: Escape cancels it.
+    private var inlineRenameIsNewFolder = false
+    /// A folder just made by New Folder, whose name opens for editing once the list shows it.
+    private var pendingFolderRename: (id: String, tab: UUID?, parent: String, until: Date)?
     private var contextEntries: [FileEntry] = []
     /// The context menu of a folder of the tree, with the same commands as the list's.
     private let treeMenu = NSMenu()
@@ -185,6 +189,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         super.init(window: window)
         window.addressField = address
         window.delegate = self
+        // The newest window is where the next command comes from; operations under way keep their own.
         FileCommands.shared.owner = self
         gitState.onChange = { [weak self] in self?.renderGit() }
         gitState.shouldPoll = { [weak self] in self?.window?.isVisible == true && NSApp.isActive }
@@ -241,6 +246,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         tree.onManageCloud = { [weak self] in self?.onManageCloud?() }
         NotificationCenter.default.addObserver(self, selector: #selector(shortcutGroupsChanged), name: FolderShortcuts.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(shortcutGroupsChanged), name: FolderPresence.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cutChanged), name: FileCommands.cutDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applicationBecameActive), name: NSApplication.didBecomeActiveNotification, object: nil)
         previewPane.onExtractText = { [weak self] url in self?.onExtractText?(url) }
         previewPane.onRevealFile = { [weak self] url in self?.revealFromPreview(url) }
         table.openSelection = { [weak self] in self?.openSelected(nil) }
@@ -1013,7 +1020,17 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         shortcutGroup != nil && entries.contains { tree.isPlace($0.url) }
     }
 
-    /// A favorite whose folder is gone, listed among the favorites: faded, as in the tree.
+    /// A favorite or recent folder the sandbox refuses (App Store build) shows its lock before it
+    /// is ever opened, as the tree's groups did; opening it explains and offers to grant access.
+    private func showLockIfRefused(_ cell: FileNameCell, _ entry: FileEntry) {
+        guard shortcutGroup != nil, FolderPresence.shared.isRefused(entry.url) else { return }
+        let side = cell.iconHeight.constant
+        let lock = ExplorerStyle.symbol("lock.fill", description: entry.name)
+        cell.icon.image = lock?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: side * 0.8, weight: .regular)) ?? lock
+        cell.icon.contentTintColor = .secondaryLabelColor
+    }
+
+    /// A favorite whose folder is gone, listed among the favorites: faded.
     private func isMissingFavorite(_ entry: FileEntry) -> Bool {
         shortcutGroup == .favorites && !FolderPresence.shared.exists(entry.url)
     }
@@ -1080,9 +1097,56 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         return session.history.current.url
     }
+    /// What a drop on the favorites open in the list does, as on the group in the tree: folders new
+    /// to the group are added, favorites dragged among the rows are put in order (only while the
+    /// list is in the group's own order; sorted by a column, there is no place to put them). Nil
+    /// for a drop that is not about the group: something new dropped on a folder's row goes into it.
+    private enum FavoritesDrop { case place([URL], at: Int), refuse }
+    private func favoritesDrop(_ info: any NSDraggingInfo, row: Int, onFolder: Bool) -> FavoritesDrop? {
+        guard shortcutGroup == .favorites else { return nil }
+        let shortcuts = ExplorerStyle.folderShortcuts
+        let dragged = FileDrop.readURLs(from: info)
+        let folders = dragged.filter { $0.isFileURL && (shortcuts.isFavorite($0) || canKeepAsShortcut($0)) }
+        let reorder = !folders.isEmpty && folders.allSatisfy(shortcuts.isFavorite)
+        if onFolder && !reorder { return nil }
+        guard !folders.isEmpty, folders.count == dragged.count else { return .refuse }
+        let favorites = shortcuts.favorites
+        guard table.sortDescriptors.isEmpty else { return reorder ? .refuse : .place(folders, at: favorites.count) }
+        // The list may be filtered: the drop goes before the favorite of the row, wherever it is.
+        let index = visibleEntries.indices.contains(row)
+            ? favorites.firstIndex { $0.explorerIdentity == visibleEntries[row].url.explorerIdentity } ?? favorites.count
+            : favorites.count
+        return .place(folders, at: index)
+    }
+
+    private func favoritesDropOperation(_ info: any NSDraggingInfo) -> NSDragOperation {
+        let allowed = FileDrop.allowedOperations(for: info)
+        let reorder = FileDrop.readURLs(from: info).allSatisfy(ExplorerStyle.folderShortcuts.isFavorite)
+        // Reordering moves; anything new is added (a copy of the shortcut, never of the folder).
+        if reorder, allowed.contains(.move) { return .move }
+        return allowed.contains(.copy) ? .copy : allowed.contains(.move) ? .move : []
+    }
+
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
         guard !session.blocksInteraction else { return [] }
+        let onFolder = operation == .on && visibleEntries.indices.contains(row) && visibleEntries[row].canNavigate
+        switch favoritesDrop(info, row: row, onFolder: onFolder) {
+        case .refuse?: return []
+        case .place?:
+            if table.sortDescriptors.isEmpty {
+                // Over a row, the drop goes above or below it, by the half the pointer is on.
+                var target = row
+                if operation == .on, visibleEntries.indices.contains(row),
+                   tableView.convert(info.draggingLocation, from: nil).y > tableView.rect(ofRow: row).midY { target = row + 1 }
+                tableView.setDropRow(min(max(target, 0), visibleEntries.count), dropOperation: .above)
+            }
+            else { tableView.setDropRow(-1, dropOperation: .on) }
+            return favoritesDropOperation(info)
+        case nil: break
+        }
+        // Nothing goes into the groups of the tree themselves, only into their folders.
+        if !locationHoldsItems && !onFolder { return [] }
         guard let destination = dropDestination(row: row, operation: operation) else { return [] }
         if !(operation == .on && visibleEntries.indices.contains(row) && visibleEntries[row].canNavigate) {
             tableView.setDropRow(-1, dropOperation: .on)
@@ -1093,12 +1157,19 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation operation: NSTableView.DropOperation) -> Bool {
         guard !session.blocksInteraction else { return false }
+        let onFolder = operation == .on && visibleEntries.indices.contains(row) && visibleEntries[row].canNavigate
+        switch favoritesDrop(info, row: row, onFolder: onFolder) {
+        case .refuse?: return false
+        case .place(let folders, let index)?: return ExplorerStyle.folderShortcuts.placeFavorites(folders, at: index)
+        case nil: break
+        }
+        if !locationHoldsItems && !onFolder { return false }
         let urls = FileDrop.readURLs(from: info)
         guard let destination = dropDestination(row: row, operation: operation) else { return false }
         let action = FileDrop.operation(for: urls, to: destination, allowed: FileDrop.allowedOperations(for: info))
         guard action == .copy || action == .move else { return false }
-        FileCommands.shared.transfer(urls, to: destination, move: action == .move)
-        return FileCommands.shared.task != nil
+        FileCommands.shared.claim(self)
+        return FileCommands.shared.transfer(urls, to: destination, move: action == .move)
     }
 
     private func rememberView() {
@@ -1121,9 +1192,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         renderedTabID = tab.id
         rendering = true
         filter.stringValue = tab.filterQuery
-        // The favorites and the recent folders keep the group's order, as in the tree: no column sorts them.
-        table.sortDescriptors = FolderShortcutGroup(url: tab.session.history.current.url) == nil
-            ? [NSSortDescriptor(key: tab.sortKey.rawValue, ascending: tab.sortAscending)] : []
+        // The favorites and the recent folders keep the group's own order until a column sorts them.
+        if FolderShortcutGroup(url: tab.session.history.current.url) == nil {
+            table.sortDescriptors = [NSSortDescriptor(key: tab.sortKey.rawValue, ascending: tab.sortAscending)]
+        } else {
+            table.sortDescriptors = tab.groupSortKey.map { [NSSortDescriptor(key: $0.rawValue, ascending: tab.groupSortAscending)] } ?? []
+        }
         rendering = false
         backButton.isEnabled = !session.history.back.isEmpty
         forwardButton.isEnabled = !session.history.forward.isEmpty
@@ -1168,6 +1242,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             applyViewMode(viewMode(for: url))
             rebuildRows(selection: session.history.current.selectedPaths, scroll: session.history.current.scrollOffset)
             tree.show(shown)
+            beginPendingFolderRename()
         }
         filter.isEnabled = !session.blocksInteraction
         updatePreviewSelection()
@@ -1210,7 +1285,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         let entries = deniedFolder != nil ? [] : session.entries.filter { nameFilter.matches($0.name) }
         let descriptor = table.sortDescriptors.first
         let localization = L10n.current
-        visibleEntries = shortcutGroup != nil ? entries
+        visibleEntries = shortcutGroup != nil && descriptor == nil ? entries
             : EntryOrdering.sorted(entries, by: EntrySortKey(rawValue: descriptor?.key ?? "name") ?? .name,
                                    ascending: descriptor?.ascending ?? true, kindName: localization.fileKind)
         if !cloudDownloaded.isEmpty {
@@ -1351,7 +1426,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         pasteButton.isEnabled = !blocked && (fromTree || locationHoldsItems)
         newButton.isEnabled = !blocked
-        sortButton.isEnabled = !blocked && shortcutGroup == nil
+        sortButton.isEnabled = !blocked
     }
 
     /// The trail of folders shows while the address is not being edited; the text of the field
@@ -1419,6 +1494,9 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             item.target = target
             return item
         }
+        let groupOrder = NSMenuItem(title: L10n.text("view.sort.group_order"), action: #selector(sortInGroupOrder(_:)), keyEquivalent: "")
+        groupOrder.target = target
+        items.append(groupOrder)
         items.append(.separator())
         for (tag, key) in [(1, "view.sort.ascending"), (0, "view.sort.descending")] {
             let item = NSMenuItem(title: L10n.text(key), action: #selector(sortInDirection(_:)), keyEquivalent: "")
@@ -1443,6 +1521,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     @objc func sortInDirection(_ sender: NSMenuItem) {
         guard !session.blocksInteraction else { return }
         table.sortDescriptors = [NSSortDescriptor(key: table.sortDescriptors.first?.key ?? "name", ascending: sender.tag == 1)]
+    }
+
+    /// The favorites or the recent folders back in the group's own order, after a column sorted them.
+    @objc func sortInGroupOrder(_ sender: Any?) {
+        guard !session.blocksInteraction, shortcutGroup != nil else { return }
+        table.sortDescriptors = []
     }
 
     private func viewMode(for url: URL) -> FileViewMode {
@@ -1579,6 +1663,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         cell.label.font = ExplorerStyle.font(.files)
         cell.alphaValue = isMissingFavorite(entry) ? 0.45 : 1
         FileTypeIcon.configure(cell, for: entry, side: metrics.icon)
+        cell.icon.alphaValue = FileCommands.shared.isMarkedCut(entry.id) ? Self.cutIconAlpha : 1
+        showLockIfRefused(cell, entry)
         GitDecoration.apply(to: cell, url: entry.url, directory: entry.canNavigate,
             snapshot: gitState.snapshot, roots: gitState.repositoryRootPaths, baseTooltip: CloudAccounts.shared.address(for: entry.url))
         let cloud = cloudState(of: entry)
@@ -1590,6 +1676,27 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     /// Draws again what is on screen in the grid, where it stands: Git marks, focus, names.
     /// Only the marks: the pictures already on screen are left alone, not read again.
+    /// How a cut item's icon shows until it is pasted: paler, as in Windows.
+    static let cutIconAlpha: CGFloat = 0.5
+
+    /// Back from another app, which may have copied something: a cut no longer on the clipboard un-fades.
+    @objc private func applicationBecameActive(_ notification: Notification) { FileCommands.shared.clipboardMayHaveChanged() }
+
+    @objc private func cutChanged(_ notification: Notification) {
+        let column = table.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+        let rows = table.rows(in: table.visibleRect)
+        if column >= 0, rows.length > 0 {
+            for row in rows.location..<(rows.location + rows.length) where visibleEntries.indices.contains(row) {
+                (table.view(atColumn: column, row: row, makeIfNecessary: false) as? FileNameCell)?.icon.alphaValue =
+                    FileCommands.shared.isMarkedCut(visibleEntries[row].id) ? Self.cutIconAlpha : 1
+            }
+        }
+        for case let item as FileGridItem in grid.visibleItems() {
+            guard let row = grid.indexPath(for: item)?.item, visibleEntries.indices.contains(row) else { continue }
+            item.cell.icon.alphaValue = FileCommands.shared.isMarkedCut(visibleEntries[row].id) ? Self.cutIconAlpha : 1
+        }
+    }
+
     private func refreshVisibleGridItems() {
         guard viewMode != .details else { return }
         for case let item as FileGridItem in grid.visibleItems() {
@@ -1639,7 +1746,19 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: any NSDraggingInfo,
                         proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                         dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
-        guard !session.blocksInteraction, let drop = gridDrop(draggingInfo) else { return [] }
+        guard !session.blocksInteraction else { return [] }
+        let hovered = grid.currentGeometry.index(at: grid.convert(draggingInfo.draggingLocation, from: nil)) ?? -1
+        let onFolder = visibleEntries.indices.contains(hovered) && visibleEntries[hovered].canNavigate
+        switch favoritesDrop(draggingInfo, row: hovered, onFolder: onFolder) {
+        case .refuse?: return []
+        case .place?:
+            let before = table.sortDescriptors.isEmpty && visibleEntries.indices.contains(hovered) ? hovered : visibleEntries.count
+            proposedDropIndexPath.pointee = NSIndexPath(forItem: before, inSection: 0)
+            proposedDropOperation.pointee = .before
+            return favoritesDropOperation(draggingInfo)
+        case nil: break
+        }
+        guard locationHoldsItems || onFolder, let drop = gridDrop(draggingInfo) else { return [] }
         if let row = drop.folderRow {
             proposedDropIndexPath.pointee = NSIndexPath(forItem: row, inSection: 0)
             proposedDropOperation.pointee = .on
@@ -1653,12 +1772,20 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: any NSDraggingInfo, indexPath: IndexPath,
                         dropOperation: NSCollectionView.DropOperation) -> Bool {
-        guard !session.blocksInteraction, let drop = gridDrop(draggingInfo) else { return false }
+        guard !session.blocksInteraction else { return false }
+        let hovered = grid.currentGeometry.index(at: grid.convert(draggingInfo.draggingLocation, from: nil)) ?? -1
+        let onFolder = visibleEntries.indices.contains(hovered) && visibleEntries[hovered].canNavigate
+        switch favoritesDrop(draggingInfo, row: hovered, onFolder: onFolder) {
+        case .refuse?: return false
+        case .place(let folders, let index)?: return ExplorerStyle.folderShortcuts.placeFavorites(folders, at: index)
+        case nil: break
+        }
+        guard locationHoldsItems || onFolder, let drop = gridDrop(draggingInfo) else { return false }
         let urls = FileDrop.readURLs(from: draggingInfo)
         let action = FileDrop.operation(for: urls, to: drop.destination, allowed: FileDrop.allowedOperations(for: draggingInfo))
         guard action == .copy || action == .move else { return false }
-        FileCommands.shared.transfer(urls, to: drop.destination, move: action == .move)
-        return FileCommands.shared.task != nil
+        FileCommands.shared.claim(self)
+        return FileCommands.shared.transfer(urls, to: drop.destination, move: action == .move)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { visibleEntries.count }
@@ -1678,6 +1805,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             cell.label.font = ExplorerStyle.font(.files)
             cell.alphaValue = isMissingFavorite(entry) ? 0.45 : 1
             FileTypeIcon.configure(cell, for: entry, rowHeight: tableView.rowHeight)
+            cell.icon.alphaValue = FileCommands.shared.isMarkedCut(entry.id) ? Self.cutIconAlpha : 1
+            showLockIfRefused(cell, entry)
             GitDecoration.apply(to: cell, url: entry.url, directory: entry.canNavigate,
                 snapshot: gitState.snapshot, roots: gitState.repositoryRootPaths, baseTooltip: CloudAccounts.shared.address(for: entry.url))
             return cell
@@ -1709,7 +1838,10 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard !rendering, let tab = workspace.activeTab else { return }
         if shortcutGroup != nil {
-            rendering = true; table.sortDescriptors = []; rendering = false
+            let descriptor = table.sortDescriptors.first
+            tab.groupSortKey = descriptor.flatMap { EntrySortKey(rawValue: $0.key ?? "") }
+            tab.groupSortAscending = descriptor?.ascending ?? true
+            rebuildRows(selection: selectedPaths())
             return
         }
         tab.sortKey = EntrySortKey(rawValue: table.sortDescriptors.first?.key ?? "name") ?? .name
@@ -1898,10 +2030,14 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             return true
         case #selector(sortByColumn(_:)):
             menuItem.state = menuItem.representedObject as? String == table.sortDescriptors.first?.key ? .on : .off
-            return !session.blocksInteraction && shortcutGroup == nil
+            return !session.blocksInteraction
         case #selector(sortInDirection(_:)):
-            menuItem.state = shortcutGroup == nil && (menuItem.tag == 1) == (table.sortDescriptors.first?.ascending ?? true) ? .on : .off
-            return !session.blocksInteraction && shortcutGroup == nil
+            menuItem.state = !table.sortDescriptors.isEmpty && (menuItem.tag == 1) == (table.sortDescriptors.first?.ascending ?? true) ? .on : .off
+            return !session.blocksInteraction
+        case #selector(sortInGroupOrder(_:)):
+            // Only the favorites and the recent folders have an order of their own to go back to.
+            menuItem.state = shortcutGroup != nil && table.sortDescriptors.isEmpty ? .on : .off
+            return !session.blocksInteraction && shortcutGroup != nil
         default: break
         }
         let entries = commandEntries(menuItem)
@@ -1913,21 +2049,22 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             return !FileCommands.shared.isBusy && FileCommands.shared.undoKind != nil
         case #selector(cutFiles): return !session.blocksInteraction && !changeable.isEmpty && FileCommands.shared.canCut(changeable)
         case #selector(compressFiles):
-            return local && !changeable.isEmpty && !session.blocksInteraction && !FileCommands.shared.isBusy
-        case #selector(trashFiles): return !changeable.isEmpty && !session.blocksInteraction && !FileCommands.shared.isBusy
+            return local && !changeable.isEmpty && !session.blocksInteraction
+        case #selector(trashFiles): return !changeable.isEmpty && !session.blocksInteraction
         case #selector(copyFiles): return !entries.isEmpty && !session.blocksInteraction
         case #selector(editFinderTags): return local && !entries.isEmpty && !session.blocksInteraction
         case #selector(shareFiles): return FileSharingController.supports(entries.map(\.url)) && !session.blocksInteraction
         case #selector(extractText): return !session.blocksInteraction && Self.canExtractText(entries)
         case #selector(batchOCR): return !session.blocksInteraction && Self.canBatchOCR(entries)
-        case #selector(renameFile), #selector(renameInList): return local && changeable.count == 1 && !session.blocksInteraction && !FileCommands.shared.isBusy
+        case #selector(renameFile), #selector(renameInList): return local && changeable.count == 1 && !session.blocksInteraction
         case #selector(pasteFiles):
             guard menuItem.menu === table.menu || acceptsFileCommands || fromToolbar(menuItem) || fromTree(menuItem),
                   let destination = pasteDestination(menuItem) else { return false }
-            return FileCommands.shared.canPaste(into: destination) && !session.blocksInteraction && !FileCommands.shared.isBusy
+            return FileCommands.shared.canPaste(into: destination) && !session.blocksInteraction
         case #selector(newFolder): return (menuItem.menu === table.menu || acceptsFileListCommands || fromToolbar(menuItem)) && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFolder(in: session.history.current.url)
-        case #selector(extractFile): return local && entries.count == 1 && !entries[0].isDirectory && entries[0].url.pathExtension.lowercased() == "zip" && !FileCommands.shared.isBusy
-        case #selector(properties), #selector(openSelected): return entries.count == 1 && !session.blocksInteraction
+        case #selector(extractFile): return local && entries.count == 1 && !entries[0].isDirectory && entries[0].url.pathExtension.lowercased() == "zip"
+        case #selector(properties): return !entries.isEmpty && !session.blocksInteraction
+        case #selector(openSelected): return entries.count == 1 && !session.blocksInteraction
         case #selector(openWith): return local && !entries.isEmpty && entries.allSatisfy { !$0.canNavigate }
         case #selector(editWithSuiteEditor(_:)): return !session.blocksInteraction
         case #selector(openSelectedInNewTab): return entries.count == 1 && entries[0].canNavigate
@@ -2310,12 +2447,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     @objc func pasteFiles(_ sender: Any?) {
-        if let destination = pasteDestination(sender) { FileCommands.shared.paste(into: destination) }
+        if let destination = pasteDestination(sender) { FileCommands.shared.claim(self); FileCommands.shared.paste(into: destination) }
     }
     @objc func moveFilesHere(_ sender: Any?) {
-        if let destination = pasteDestination(sender) { FileCommands.shared.paste(into: destination, move: true) }
+        if let destination = pasteDestination(sender) { FileCommands.shared.claim(self); FileCommands.shared.paste(into: destination, move: true) }
     }
-    @objc func undoFileOperation(_ sender: Any?) { FileCommands.shared.undo() }
+    @objc func undoFileOperation(_ sender: Any?) { FileCommands.shared.claim(self); FileCommands.shared.undo() }
     @objc private func completedTableClick() { table.completedClick() }
 
     private func nameCell(at row: Int, make: Bool = true) -> FileNameCell? {
@@ -2342,7 +2479,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         return { [weak self] in
             guard let self, self.workspace.activeID == tabID, self.window?.isKeyWindow == true,
                   self.acceptsFileListCommands, self.window?.attachedSheet == nil,
-                  !self.session.blocksInteraction, !FileCommands.shared.isBusy,
+                  !self.session.blocksInteraction,
                   self.selectedPaths() == [entry.id] else { return }
             self.beginInlineRename(entry)
         }
@@ -2353,7 +2490,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     private func renameSelectionInPlace() {
         let row = table.selectedRow
         guard table.numberOfSelectedRows == 1, visibleEntries.indices.contains(row), visibleEntries[row].url.isFileURL,
-              !listHoldsPlace([visibleEntries[row]]), window?.attachedSheet == nil, !session.blocksInteraction, !FileCommands.shared.isBusy else { renameFile(nil); return }
+              !listHoldsPlace([visibleEntries[row]]), window?.attachedSheet == nil, !session.blocksInteraction else { renameFile(nil); return }
         reveal(row)
         fileListView.layoutSubtreeIfNeeded()
         guard nameCell(at: row) != nil else { renameFile(nil); return }
@@ -2390,6 +2527,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         grid.cancelRenameClick()
         guard let edit = inlineRename else { return }
         inlineRename = nil
+        inlineRenameIsNewFolder = false
         edit.field.delegate = nil
         edit.field.abortEditing()
         edit.field.removeFromSuperview()
@@ -2414,9 +2552,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         let confirm = command == #selector(NSResponder.insertNewline(_:))
         guard confirm || command == #selector(NSResponder.cancelOperation(_:)) else { return false }
         let name = textView.string
+        let newFolder = inlineRenameIsNewFolder
         endInlineRename()
         window?.makeFirstResponder(fileListView)
-        if confirm, name != edit.entry.name { FileCommands.shared.rename(edit.entry, to: name) }
+        if confirm, name != edit.entry.name { FileCommands.shared.claim(self); FileCommands.shared.rename(edit.entry, to: name) }
+        else if !confirm, newFolder { FileCommands.shared.discardNewFolder(edit.entry.url) }
         return true
     }
 
@@ -2425,18 +2565,57 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         if let field = inlineRename?.field, notification.object as? NSTextField === field { endInlineRename() }
     }
 
-    @objc func renameFile(_ sender: Any?) { if let entry = changeableEntries(sender).first { FileCommands.shared.rename(entry) } }
-    @objc func newFolder(_ sender: Any?) { if deniedFolder == nil { FileCommands.shared.newFolder(in: session.history.current.url) } }
-    @objc func trashFiles(_ sender: Any?) { FileCommands.shared.trash(changeableEntries(sender)) }
+    @objc func renameFile(_ sender: Any?) { if let entry = changeableEntries(sender).first { FileCommands.shared.claim(self); FileCommands.shared.rename(entry) } }
+    @objc func newFolder(_ sender: Any?) { if deniedFolder == nil { FileCommands.shared.claim(self); FileCommands.shared.newFolder(in: session.history.current.url) } }
+
+    /// New Folder made `url`: once the list shows it, it is selected with its name open for editing,
+    /// as in Windows. Enter keeps the name typed; Escape cancels the creation (see discardNewFolder).
+    func folderCreated(_ url: URL) {
+        pendingFolderRename = (url.explorerIdentity, workspace.activeID, url.explorerParent.explorerIdentity, Date().addingTimeInterval(10))
+    }
+
+    /// The file commands finished: a rename typed now is no longer refused for being busy.
+    func commandsBecameIdle() { beginPendingFolderRename() }
+
+    private func beginPendingFolderRename() {
+        guard let pending = pendingFolderRename else { return }
+        guard pending.until > Date(), pending.tab == workspace.activeID,
+              session.history.current.url.explorerIdentity == pending.parent else { pendingFolderRename = nil; return }
+        // Not listed yet (the folder is read again after the operation), or the command not over
+        // (a name typed then would be refused): the next drawing of the list, or the end of the
+        // command, tries again.
+        guard !session.blocksInteraction, window?.attachedSheet == nil else { return }
+        guard let row = visibleEntries.firstIndex(where: { $0.id == pending.id }) else {
+            // Hidden by the filter: it is not opened later, out of the blue.
+            if !filter.stringValue.isEmpty, session.entries.contains(where: { $0.id == pending.id }) { pendingFolderRename = nil }
+            return
+        }
+        pendingFolderRename = nil
+        if table.selectedRowIndexes != IndexSet(integer: row) {
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        reveal(row)
+        fileListView.layoutSubtreeIfNeeded()
+        // As F2: what cannot be edited in the row goes to the rename dialog.
+        guard nameCell(at: row) != nil else { renameFile(nil); return }
+        endInlineRename()
+        beginInlineRename(visibleEntries[row])
+        inlineRenameIsNewFolder = inlineRename?.entry.id == pending.id
+    }
+    @objc func trashFiles(_ sender: Any?) { FileCommands.shared.claim(self); FileCommands.shared.trash(changeableEntries(sender)) }
     @objc func compressFiles(_ sender: Any?) {
         let entries = changeableEntries(sender)
         // A folder of the tree, or of the favorites or the recent folders open in the list, is
         // compressed next to itself, not inside the place open in the list.
         let destination = fromTree(sender) || !locationHoldsItems ? entries.first?.url.deletingLastPathComponent() : session.history.current.url
-        if let destination { FileCommands.shared.compress(entries, in: destination) }
+        if let destination { FileCommands.shared.claim(self); FileCommands.shared.compress(entries, in: destination) }
     }
-    @objc func extractFile(_ sender: Any?) { if let entry = commandEntries(sender).first { FileCommands.shared.extract(entry, in: session.history.current.url) } }
-    @objc func properties(_ sender: Any?) { if let entry = commandEntries(sender).first { FileCommands.shared.properties(entry) } }
+    @objc func extractFile(_ sender: Any?) { if let entry = commandEntries(sender).first { FileCommands.shared.claim(self); FileCommands.shared.extract(entry, in: session.history.current.url) } }
+    @objc func properties(_ sender: Any?) {
+        let entries = commandEntries(sender)
+        if entries.count > 1 { FileCommands.shared.claim(self); FileCommands.shared.properties(entries) }
+        else if let entry = entries.first { FileCommands.shared.claim(self); FileCommands.shared.properties(entry) }
+    }
     @objc private func openWith(_ sender: Any?) { FileCommands.shared.openWith(commandEntries(sender)) }
     /// Takes items that were just deleted out of the lists at once, where they stand; the reading
     /// of the folder that follows confirms it.
@@ -2511,6 +2690,17 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         updatePreviewSelection()
     }
 
+    /// An operation started in another window changed these folders: the tabs showing them read
+    /// them again, and the tree and the Trash window catch up.
+    func foldersChanged(_ directories: Set<String>) {
+        if trashBrowser?.window?.isVisible == true { trashBrowser?.refresh() }
+        tree.refresh()
+        for tab in workspace.tabs where !tab.pendingInitialLoad && !tab.session.isLoading &&
+            directories.contains(tab.session.history.current.url.explorerIdentity) {
+            tab.session.navigate(.reload)
+        }
+    }
+
     func operationFinished(urls: [URL], tabID: UUID?, refreshing directories: Set<String> = []) {
         if trashBrowser?.window?.isVisible == true { trashBrowser?.refresh() }
         tree.refresh()
@@ -2559,6 +2749,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             let rows = IndexSet(visibleEntries.indices.filter { wanted.contains(visibleEntries[$0].id) })
             if let first = rows.first { table.selectRowIndexes(rows, byExtendingSelection: false); reveal(first) }
             session.refreshKeepingView()
+            beginPendingFolderRename()
             return
         }
         session.remember(selection: Set(selected.map(\.explorerIdentity)), scrollOffset: 0)
@@ -2873,7 +3064,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
                 return nil
             }
             if flags == .command || flags == .control {
-                if key == "z" { FileCommands.shared.undo(); return nil }
+                if key == "z" { FileCommands.shared.claim(self); FileCommands.shared.undo(); return nil }
                 if key == "c" { if self.acceptsFileCommands { self.copyFiles(nil) }; return nil }
                 if key == "x" { if self.acceptsFileCommands { self.cutFiles(nil) }; return nil }
                 if key == "v" { if self.acceptsFileCommands { self.pasteFiles(nil) }; return nil }
@@ -3037,6 +3228,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         previewPane.closePreview()
         sharingTask?.cancel(); sharingTask = nil
         fileSharing.closePicker()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         onClose?(workspace.activeTab?.session.history.current.url ?? lastLocation)
     }
 

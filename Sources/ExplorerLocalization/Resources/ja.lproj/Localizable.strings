@@ -9,6 +9,7 @@
 "menu.navigate" = "移動";
 "menu.language" = "言語";
 "language.system" = "システム設定";
+"command.new_window" = "新しいウインドウ";
 "command.new_tab" = "新しいタブ";
 "command.close_tab" = "タブを閉じる";
 "command.cut_text" = "テキストを切り取り";
@@ -125,6 +126,7 @@
 "properties.folders.one" = "フォルダ %@ 個";
 "properties.folders.other" = "フォルダ %@ 個";
 "properties.contents_format" = "%@、%@";
+"properties.multiple_kinds" = "複数の種類";
 
 // Archive operation errors
 "archive.error.invalidSelection" = "ローカルのファイルまたはフォルダを1つ以上選択してください。";
@@ -218,6 +220,7 @@
 "deletion.count" = "計画内の項目数：%@";
 "deletion.partial" = "削除が中断されました。一部の項目は削除されている可能性があります。一覧を更新して確認してください。";
 "deletion.changed" = "計画の作成後に項目が変更されています。削除の計画を作成し直してください。";
+"deletion.permission_denied" = "これらの項目をゴミ箱に入れるアクセス権がありません。";
 "cloud.empty" = "接続が設定されていません。「表示」→「接続を管理」を選択してください。";
 
 /* Local file preview pane */
@@ -602,6 +605,7 @@
 "view.mode.large_icons" = "大アイコン";
 "view.mode.gallery" = "ギャラリー";
 "view.sort_by" = "並べ替え";
+"view.sort.group_order" = "既定の順序";
 "view.sort.ascending" = "昇順";
 "view.sort.descending" = "降順";
 "command.new" = "新規";

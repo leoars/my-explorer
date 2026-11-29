@@ -15,17 +15,91 @@ public struct S3MoveBatchFailure: Error, Sendable {
     public let cause: any Error
 }
 
-/// One gate is shared by copies of the facade, including its GUI and broker owners.
-/// Reentrant mutation requests fail explicitly instead of waiting behind an unknown job.
+/// What an operation reads and changes, so that operations on separate items run at the same
+/// time while two that touch the same item (or one inside the other) take turns. Reads go
+/// together; a change excludes every other use of the item and of what is inside it. Paths are
+/// compared without case and in composed Unicode, which can only make more of them overlap.
+public struct OperationScope: Sendable, Equatable {
+    var reads: [String] = []
+    var writes: [String] = []
+    var exclusive = false
+    /// Every item: an Undo, which may touch anything earlier operations left.
+    public static let everything = OperationScope(exclusive: true)
+    init(exclusive: Bool) { self.exclusive = exclusive }
+    public init(reading: [URL] = [], writing: [URL] = []) {
+        reads = reading.map(Self.key); writes = writing.map(Self.key)
+    }
+    static func key(_ url: URL) -> String {
+        guard url.isFileURL else { return url.absoluteString.precomposedStringWithCanonicalMapping.lowercased() }
+        // The folders above are resolved (/tmp, /var), the item itself is not: it may be a link.
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        let path = url.lastPathComponent == "/" ? "/" : parent.appendingPathComponent(url.lastPathComponent).standardizedFileURL.path
+        return path.precomposedStringWithCanonicalMapping.lowercased()
+    }
+    static func overlap(_ a: String, _ b: String) -> Bool {
+        func inside(_ child: String, _ parent: String) -> Bool { child.hasPrefix(parent.hasSuffix("/") ? parent : parent + "/") }
+        return a == b || inside(a, b) || inside(b, a)
+    }
+    public func conflicts(with other: OperationScope) -> Bool {
+        if exclusive || other.exclusive { return true }
+        for change in writes where (other.writes + other.reads).contains(where: { Self.overlap(change, $0) }) { return true }
+        for change in other.writes where reads.contains(where: { Self.overlap(change, $0) }) { return true }
+        return false
+    }
+}
+
+/// One gate is shared by copies of the facade, including its GUI and broker owners. Operations
+/// whose scopes do not conflict run together. One that conflicts either fails at once (`.busy`,
+/// for automation) or waits for its turn, in arrival order (the window's commands).
 public actor SharedOperationGate {
-    private var occupied = false
+    private struct Waiter { let id: UUID; let scope: OperationScope; let continuation: CheckedContinuation<Void, any Error> }
+    private var running: [UUID: OperationScope] = [:]
+    private var waiting: [Waiter] = []
     public init() {}
-    public func run<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+    public var isIdle: Bool { running.isEmpty && waiting.isEmpty }
+
+    public func run<T: Sendable>(_ scope: OperationScope = .everything, waitsForTurn: Bool = false,
+                                 _ operation: @Sendable () async throws -> T) async throws -> T {
         try Task.checkCancellation()
-        guard !occupied else { throw AutomationError.busy }
-        occupied = true
-        defer { occupied = false }
+        let id = UUID()
+        if canStart(scope, before: waiting.count) {
+            running[id] = scope
+        } else {
+            guard waitsForTurn else { throw AutomationError.busy }
+            // The turn is given by `wake`, which records the operation as running before resuming it.
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                    waiting.append(Waiter(id: id, scope: scope, continuation: continuation))
+                }
+            } onCancel: {
+                Task { await self.withdraw(id) }
+            }
+        }
+        defer { running[id] = nil; wake() }
         return try await operation()
+    }
+
+    /// Nothing running conflicts, nor anything that asked earlier: a later operation never
+    /// overtakes an earlier one on the same items.
+    private func canStart(_ scope: OperationScope, before index: Int) -> Bool {
+        !running.values.contains { $0.conflicts(with: scope) } && !waiting.prefix(index).contains { $0.scope.conflicts(with: scope) }
+    }
+    private func wake() {
+        var index = 0
+        while index < waiting.count {
+            let waiter = waiting[index]
+            if canStart(waiter.scope, before: index) {
+                waiting.remove(at: index)
+                running[waiter.id] = waiter.scope
+                waiter.continuation.resume()
+            } else { index += 1 }
+        }
+    }
+    private func withdraw(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).continuation.resume(throwing: CancellationError())
+        wake()
     }
 }
 
@@ -34,6 +108,17 @@ public struct SharedFileOperations: Sendable {
     public typealias Authorization = @Sendable (URL, URL, Bool) async throws -> Void
     public let clientFactory: @Sendable (UUID) async throws -> CloudStorageClient
     private let gate = SharedOperationGate()
+    /// The window's commands wait for their turn when they touch the items of another operation;
+    /// automation is told at once that the items are busy.
+    public private(set) var waitsForTurn = false
+    /// The same facade (and gate) for commands that wait for their turn.
+    public var waitingForTurn: SharedFileOperations { var copy = self; copy.waitsForTurn = true; return copy }
+    private func gate<T: Sendable>(_ scope: OperationScope, _ operation: @Sendable () async throws -> T) async throws -> T {
+        try await gate.run(scope, waitsForTurn: waitsForTurn, operation)
+    }
+    private static func targets(_ sources: [URL], in destination: URL) -> [URL] {
+        sources.map { destination.appendingPathComponent($0.lastPathComponent) }
+    }
     private let localTransfers = LocalTransferService()
     private let ocrReader: any OCRReading
     private let searchablePDFWriter: any SearchablePDFWriting
@@ -50,7 +135,7 @@ public struct SharedFileOperations: Sendable {
                                   progress: (@Sendable (SearchablePDFBatchProgress) -> Void)? = nil,
                                   authorizeSource: (@Sendable (URL) async throws -> Void)? = nil,
                                   authorizeDestination: (@Sendable (URL) async throws -> Void)? = nil) async throws -> SearchablePDFBatchResult {
-        try await gate.run {
+        try await gate(OperationScope(reading: request.sourceURLs, writing: [request.destinationDirectoryURL])) {
             guard (1...50).contains(request.sourceURLs.count) else { throw AutomationError.invalidArguments }
             let hasAuthorization = authorizeSource != nil || authorizeDestination != nil
             for source in request.sourceURLs {
@@ -99,7 +184,7 @@ public struct SharedFileOperations: Sendable {
     public func searchablePDF(_ request: SearchablePDFRequest, progress: (@Sendable (OCRProgress) -> Void)? = nil,
                               authorizeSource: (@Sendable (URL) async throws -> Void)? = nil,
                               authorizeDestination: (@Sendable (URL) async throws -> Void)? = nil) async throws -> SearchablePDFResult {
-        try await gate.run {
+        try await gate(OperationScope(reading: [request.sourceURL], writing: [request.destinationURL])) {
             _ = try AutomationOCRLocation.normalized(request.sourceURL)
             _ = try AutomationOCRLocation.normalized(request.destinationURL)
             if authorizeSource == nil && authorizeDestination == nil {
@@ -187,7 +272,7 @@ public struct SharedFileOperations: Sendable {
                      resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
                      progress: (@Sendable (StorageTransferProgress) -> Void)? = nil,
                      authorize: Authorization? = nil) async throws -> [URL] {
-        try await gate.run {
+        try await gate(OperationScope(reading: sources, writing: Self.targets(sources, in: destination))) {
             try await self.copyUnlocked(sources, to: destination, resolveConflict: resolveConflict, progress: progress, authorize: authorize)
         }
     }
@@ -270,7 +355,9 @@ public struct SharedFileOperations: Sendable {
         return values
     }
     public func move(_ urls: [URL], to destination: URL) async throws -> [URL] {
-        try await gate.run { try await FileMutationService().transfer(urls, to: destination, move: true) }
+        try await gate(OperationScope(writing: urls + Self.targets(urls, in: destination))) {
+            try await FileMutationService().transfer(urls, to: destination, move: true)
+        }
     }
     private static func s3MovePlan(_ sources: [URL], to destination: URL) throws -> (id: UUID, prefix: String, keys: [String]) {
         guard !sources.isEmpty, let target = RemoteLocation.parse(destination) else { throw CloudFailure(.invalidConfiguration) }
@@ -289,7 +376,7 @@ public struct SharedFileOperations: Sendable {
     }
 
     public func moveS3Files(_ sources: [URL], to destination: URL) async throws -> [URL] {
-        try await gate.run {
+        try await gate(OperationScope(writing: sources + Self.targets(sources, in: destination))) {
             let plan = try Self.s3MovePlan(sources, to: destination)
             let client = try await self.clientFactory(plan.id)
             guard client.connection.provider == .s3, client.connection.id == plan.id else { throw CloudFailure(.invalidConfiguration) }
@@ -313,7 +400,8 @@ public struct SharedFileOperations: Sendable {
                               resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
                               progress: (@Sendable (StorageTransferProgress) -> Void)? = nil,
                               control: LocalTransferControl = LocalTransferControl()) async throws -> [URL] {
-        try await gate.run {
+        let targets = Self.targets(sources, in: destination)
+        return try await gate(move ? OperationScope(writing: sources + targets) : OperationScope(reading: sources, writing: targets)) {
             try await self.localTransfers.transfer(sources: sources, to: destination, move: move,
                 resolveConflict: resolveConflict, progress: progress, control: control)
         }
@@ -322,10 +410,10 @@ public struct SharedFileOperations: Sendable {
     public func undoLocal(resolveTrashConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice = { _ in .cancel },
                           progress: (@Sendable (StorageTransferProgress) -> Void)? = nil,
                           control: LocalTransferControl = LocalTransferControl()) async throws -> [URL] {
-        try await gate.run { try await self.localTransfers.undo(resolveTrashConflict: resolveTrashConflict, progress: progress, control: control) }
+        try await gate(.everything) { try await self.localTransfers.undo(resolveTrashConflict: resolveTrashConflict, progress: progress, control: control) }
     }
     public func restoreTrashItem(_ entry: TrashEntry, into folder: URL?, keepBoth: Bool = false) async throws -> URL {
-        try await gate.run {
+        try await gate(.everything) {
             let url = try await TrashLibrary.shared.restore(entry, into: folder, keepBoth: keepBoth)
             await localTransfers.forgetTrash(location: entry.location)
             return url
@@ -333,7 +421,7 @@ public struct SharedFileOperations: Sendable {
     }
 
     public func eraseTrashItem(_ entry: TrashEntry) async throws {
-        try await gate.run {
+        try await gate(.everything) {
             try await TrashLibrary.shared.erase(entry)
             await localTransfers.forgetTrash(location: entry.location)
         }
@@ -344,10 +432,12 @@ public struct SharedFileOperations: Sendable {
         await localTransfers.clearHistory()
     }
     public func rename(_ url: URL, to name: String) async throws -> URL {
-        try await gate.run { try await FileMutationService().rename(url, to: name) }
+        try await gate(OperationScope(writing: [url, url.deletingLastPathComponent().appendingPathComponent(name)])) {
+            try await FileMutationService().rename(url, to: name)
+        }
     }
     public func newFolder(in url: URL, name: String) async throws -> URL {
-        try await gate.run {
+        try await gate(OperationScope(writing: [url.appendingPathComponent(name)])) {
             if let location = RemoteLocation.parse(url) {
                 let client = try await self.clientFactory(location.connectionID)
                 let key = try await client.createS3Folder(prefix: location.key, name: name)
@@ -356,19 +446,28 @@ public struct SharedFileOperations: Sendable {
             return try await FileMutationService().newFolder(in: url, name: name)
         }
     }
+    /// Escape while naming a folder New Folder just made: it is removed only while still empty
+    /// (rmdir never removes contents). Anything put in it meanwhile keeps it.
+    public func removeNewFolder(_ url: URL) async throws {
+        try await gate(OperationScope(writing: [url])) {
+            guard url.isFileURL, rmdir(url.path) == 0 else { throw FileMutationFailure(.cancelled) }
+        }
+    }
     public func trash(_ urls: [URL]) async throws -> [URL] {
-        try await gate.run { try await FileMutationService().trash(urls) }
+        try await gate(OperationScope(writing: urls)) { try await FileMutationService().trash(urls) }
     }
     public func compress(_ urls: [URL], to url: URL) async throws -> URL {
-        try await gate.run { try await ArchiveService().compress(urls: urls, to: url) }
+        try await gate(OperationScope(reading: urls, writing: [url])) { try await ArchiveService().compress(urls: urls, to: url) }
     }
     public func extract(_ url: URL, to destination: URL) async throws -> URL {
-        try await gate.run { try await ArchiveService().extract(archiveURL: url, to: destination) }
+        try await gate(OperationScope(reading: [url], writing: [destination])) { try await ArchiveService().extract(archiveURL: url, to: destination) }
     }
     public func executeDeletion(planID: UUID, using service: StorageDeletionService, recordUndo: Bool = false,
                                 progress: (@Sendable (_ completed: Int, _ total: Int) async -> Void)? = nil,
                                 authorizationCheck: @escaping @Sendable (URL) async -> Bool) async throws -> StorageDeletionResult {
-        try await gate.run { try await service.execute(planID: planID, undoHistory: recordUndo ? self.localTransfers : nil,
+        // The plan's items; a plan this service does not know fails inside, with nothing else held back.
+        let sources = await service.sources(ofPlan: planID)
+        return try await gate(sources.map { OperationScope(writing: $0) } ?? .everything) { try await service.execute(planID: planID, undoHistory: recordUndo ? self.localTransfers : nil,
                                                        progress: progress, authorizationCheck: authorizationCheck) }
     }
 }

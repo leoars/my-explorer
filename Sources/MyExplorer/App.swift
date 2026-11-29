@@ -9,7 +9,21 @@ import ExplorerClipboard
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    var controller: ExplorerWindowController?
+    /// Every browser window, as in Windows, each with its own tabs. `controller` is the one the
+    /// app-wide commands and the saved session follow: the window in front, or the last one used.
+    private(set) var windows: [ExplorerWindowController] = []
+    private weak var activeWindow: ExplorerWindowController?
+    var controller: ExplorerWindowController? {
+        get {
+            if let key = NSApp.keyWindow?.windowController as? ExplorerWindowController, windows.contains(where: { $0 === key }) { return key }
+            return activeWindow ?? windows.last
+        }
+        set {
+            guard let newValue else { return }
+            if !windows.contains(where: { $0 === newValue }) { windows.append(newValue) }
+            activeWindow = newValue
+        }
+    }
     private let secureFolders = SecureFolderCommands()
     private var mediaViewer: MediaViewerWindowController?
     private var ocrViewer: OCRWindowController?
@@ -98,18 +112,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         ExplorerStyle.preferences.onChange = { [weak self] change in
             switch change {
-            case .fileNames: self?.controller?.refreshFileNames()
+            case .fileNames: self?.windows.forEach { $0.refreshFileNames() }
             case .fonts:
                 self?.fontSettings?.refreshValues()
                 self?.rebuildInterface()
-            case .preview: self?.controller?.updatePreviewVisibility()
+            case .preview: self?.windows.forEach { $0.updatePreviewVisibility() }
             }
         }
         secureFolders.onUnlock = { [weak self] url in self?.controller?.addTab(at: url) }
-        secureFolders.onChange = { [weak self] in self?.controller?.refresh(nil) }
+        secureFolders.onChange = { [weak self] in self?.windows.forEach { $0.refresh(nil) } }
         secureFolders.onConceal = { [weak self] roots in
             guard let self else { return }
-            self.controller?.concealSecureFolders(roots)
+            self.windows.forEach { $0.concealSecureFolders(roots) }
             ExplorerStyle.folderShortcuts.forgetRecents(inside: roots)
             func affected(_ url: URL) -> Bool { roots.contains { SecureFolderCommands.contains(url, in: $0) } }
             if self.mediaViewer?.usesFiles(where: affected) == true { self.mediaViewer?.close() }
@@ -118,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if !automationHost && !smoke { secureFolders.observeSession() }
         NotificationCenter.default.addObserver(self, selector: #selector(shortcutFoldersChanged), name: FolderShortcuts.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowBecameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: nil)
         installMenu()
         #if APP_STORE
         // Folder access (docs/APP-STORE.md, stage 2): start the granted folders' access before the
@@ -125,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if arguments.contains("--reset-folder-access") { SandboxAccess.shared.reset() }
         SandboxAccess.shared.activate()
         SandboxAccess.shared.onChange = { [weak self] in
-            self?.controller?.folderAccessChanged()
+            self?.windows.forEach { $0.folderAccessChanged() }
             self?.folderAccess?.reload()
         }
         #endif
@@ -216,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // Return to the normal run loop before awaiting actor jobs. terminateLater can
         // enter an AppKit modal loop while the caller still occupies the main actor.
         Task {
-            if let task = FileCommands.shared.task { await task.value }
+            while let task = FileCommands.shared.task { await task.value }
             if !automationHost, smokeDefaultsName == nil, await !secureFolders.lockForExit() {
                 #if !APP_STORE
                 if restartingForUpdate { restartingForUpdate = false; updater?.cancel() }
@@ -279,34 +294,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func rebuildInterface() {
-        guard let previous = controller, let active = previous.workspace.activeTab else { return }
+        guard !windows.isEmpty else { return }
         let mediaFocused = NSApp.keyWindow === mediaViewer?.window
         let ocrFocused = NSApp.keyWindow === ocrViewer?.window
         let batchFocused = NSApp.keyWindow === ocrBatchViewer?.window
-        let treeFocused = previous.window?.firstResponder === previous.tree.outline
-        previous.prepareForLanguageChange()
+        let front = controller
         installMenu()
-        let next = ExplorerWindowController(initialURL: active.session.history.current.url,
-                                            sidebarHome: previous.sidebarHome, existingWorkspace: previous.workspace,
-                                            existingTree: previous.tree)
-        next.restorationFallbackTabs = previous.restorationFallbackTabs
-        configureCallbacks(next)
-        next.window?.appearance = previous.window?.appearance
-        if let frame = previous.window?.frame { next.window?.setFrame(frame, display: false) }
-        controller = next
-        next.showWindow(nil)
-        next.restorePresentation(from: previous)
-        if treeFocused { next.window?.makeFirstResponder(next.tree.outline) }
+        // Each window is made again in the new language, in its place, with its tabs.
+        var rebuilt: [ExplorerWindowController] = [], newFront: ExplorerWindowController?
+        for previous in windows {
+            guard let active = previous.workspace.activeTab else { rebuilt.append(previous); continue }
+            let treeFocused = previous.window?.firstResponder === previous.tree.outline
+            previous.prepareForLanguageChange()
+            let next = ExplorerWindowController(initialURL: active.session.history.current.url,
+                                                sidebarHome: previous.sidebarHome, existingWorkspace: previous.workspace,
+                                                existingTree: previous.tree)
+            next.restorationFallbackTabs = previous.restorationFallbackTabs
+            configureCallbacks(next)
+            next.window?.appearance = previous.window?.appearance
+            if let frame = previous.window?.frame { next.window?.setFrame(frame, display: false) }
+            next.showWindow(nil)
+            next.restorePresentation(from: previous)
+            if treeFocused { next.window?.makeFirstResponder(next.tree.outline) }
+            rebuilt.append(next)
+            if previous === front { newFront = next }
+            // Closing the old one must not count as closing a window of the person's.
+            previous.onClose = nil
+            previous.close()
+        }
+        windows = rebuilt
+        activeWindow = newFront ?? rebuilt.last
+        FileCommands.shared.owner = activeWindow
+        activeWindow?.window?.makeKeyAndOrderFront(nil)
         FileCommands.shared.relocalize()
         mediaViewer?.reloadAppearance()
         ocrViewer?.reloadAppearance(); ocrBatchViewer?.reloadAppearance()
-        previous.close()
         if mediaFocused { mediaViewer?.window?.makeKeyAndOrderFront(nil) }
         if ocrFocused { ocrViewer?.window?.makeKeyAndOrderFront(nil) }
         if batchFocused { ocrBatchViewer?.window?.makeKeyAndOrderFront(nil) }
         if fontSettings?.window?.isVisible == true { fontSettings?.window?.makeKeyAndOrderFront(nil) }
         if cloudSettings?.window?.isVisible == true { cloudSettings?.window?.makeKeyAndOrderFront(nil) }
         if optionsSettings?.window?.isVisible == true { optionsSettings?.window?.makeKeyAndOrderFront(nil) }
+    }
+
+    /// File › New window, and the Dock icon's menu: another window on the folder of the one in
+    /// front (as Ctrl+N in Windows), a little below and to the right of it.
+    @objc func newWindow(_ sender: Any?) {
+        let source = controller
+        let url = source?.workspace.activeTab?.session.history.current.url ?? source?.lastLocation ?? RealHome.url
+        let view = ExplorerStyle.browserPreferences
+        let workspace = ExplorerWorkspace(reader: ApplicationDirectoryReader(), observerFactory: { DirectoryWatcher() })
+        workspace.addTab(at: url, sortKey: source?.workspace.activeTab?.sortKey ?? view.sortKey,
+                         sortAscending: source?.workspace.activeTab?.sortAscending ?? view.sortAscending,
+                         showHidden: source?.session.showHidden ?? view.showHidden)
+        let next = ExplorerWindowController(initialURL: url, sidebarHome: source?.sidebarHome, existingWorkspace: workspace)
+        configureCallbacks(next)
+        next.window?.appearance = source?.window?.appearance
+        if let frame = source?.window?.frame, let window = next.window {
+            window.setFrame(frame, display: false)
+            window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: frame.minX, y: frame.maxY)))
+        }
+        controller = next
+        next.showWindow(nil)
+        next.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        scheduleSessionSave()
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: L10n.text("command.new_window"), action: #selector(newWindow(_:)), keyEquivalent: "")
+        item.target = self
+        return menu
+    }
+
+    @objc private func windowBecameKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              let browser = windows.first(where: { $0.window === window }) else { return }
+        activeWindow = browser
+        // Operations under way keep reporting to the windows they started in.
+        FileCommands.shared.owner = browser
+        scheduleSessionSave()
     }
 
     private func configureCallbacks(_ controller: ExplorerWindowController) {
@@ -327,10 +395,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.onManageCloud = { [weak self] in self?.showCloudSettings(nil) }
         controller.onShowOptions = { [weak self] in self?.showOptions(nil) }
         controller.onSessionChange = { [weak self] in self?.scheduleSessionSave() }
-        controller.onClose = { [weak self] url in
-            self?.saveSession()
-            if let self { self.startupPreferences.remember(url: self.secureFolders.sessionURL(url)) }
-            self?.requestQuit(nil)
+        controller.onClose = { [weak self, weak controller] url in
+            guard let self else { return }
+            // Another window stays open: only this one goes, with its tabs.
+            if let controller, self.windows.contains(where: { $0 === controller }), self.windows.count > 1 {
+                self.windows.removeAll { $0 === controller }
+                if self.activeWindow === controller || self.activeWindow == nil { self.activeWindow = self.windows.last }
+                if FileCommands.shared.owner === controller { FileCommands.shared.owner = self.activeWindow }
+                self.scheduleSessionSave()
+                return
+            }
+            self.saveSession()
+            self.startupPreferences.remember(url: self.secureFolders.sessionURL(url))
+            self.requestQuit(nil)
         }
     }
 
@@ -499,6 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // File: tabs, then what is done to the selected items. Those go to the window in front,
         // which decides whether each applies to its selection.
         let fileMenu = menu("menu.file")
+        add(fileMenu, L10n.text("command.new_window"), #selector(newWindow), "n")
         add(fileMenu, L10n.text("command.new_tab"), #selector(newTab), "t")
         add(fileMenu, L10n.text("command.new_folder"), #selector(ExplorerWindowController.newFolder(_:)), "n", mask: [.command, .shift], own: false)
         add(fileMenu, L10n.text("command.close_tab"), #selector(closeTab), "w")
@@ -628,7 +706,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc private func undoFiles(_ sender: Any?) {
         if let editor = NSApp.keyWindow?.firstResponder as? NSTextView { editor.undoManager?.undo() }
-        else if NSApp.keyWindow === controller?.window { FileCommands.shared.undo() }
+        else if NSApp.keyWindow === controller?.window { FileCommands.shared.claim(controller); FileCommands.shared.undo() }
     }
     private var aboutWindow: AboutWindowController?
     @objc private func showAbout(_ sender: Any?) {
@@ -998,7 +1076,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 if arguments.contains("--s3-folder-smoke") {
                     try await testS3FolderMenu(controller)
-                    print("SMOKE PASS: New Folder in S3 root and subfolder, local and cloud overview")
+                    print("SMOKE PASS: New Folder in S3 root and subfolder, cloud overview, and on this Mac without a dialog: default names, selection, Escape cancels and Enter renames in the list")
                     NSApp.terminate(nil)
                     return
                 }
@@ -1031,9 +1109,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NSApp.terminate(nil)
                     return
                 }
+                if arguments.contains("--multi-window-smoke") {
+                    try await testMultipleWindows(root: root, first: controller)
+                    print("SMOKE PASS: New window from the Dock menu and File menu on the front window's folder, its own tabs, owner of its commands, two copies at once with one paused, a move of the same file waiting its turn, both windows through a language change, closing one keeps the app and the other")
+                    NSApp.terminate(nil)
+                    return
+                }
                 if arguments.contains("--shortcuts-smoke") {
                     try await testFolderShortcuts(root: root, browser: controller)
-                    print("SMOKE PASS: favorite and recent folders in the tree, context menus, Navigate menu with Control+1, stable recent order, the two groups opened in the list, options and excluded places")
+                    print("SMOKE PASS: favorite and recent groups as single tree rows, context menus, Navigate menu with Control+1, stable recent order, the two groups opened in the list, column sort and default order, favorites put in order in the list, options and excluded places")
                     NSApp.terminate(nil)
                     return
                 }
@@ -2283,7 +2367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             browser.rebuildContextMenu(menu, entries: [])
             guard let item = menu.item(withTitle: L10n.text("command.new_folder")), let action = item.action,
                   browser.validateMenuItem(item) == enabled else { throw SmokeFailure.failed("Incorrect New Folder availability") }
-            if enabled {
+            if enabled && url.isFileURL {
+                try await testLocalNewFolder(in: url, browser: browser, action: action, item: item)
+            } else if enabled {
                 NSApp.sendAction(action, to: item.target, from: item)
                 try await waitForCondition("folder name prompt") { window.attachedSheet != nil }
                 if let location = RemoteLocation.parse(url) {
@@ -2302,6 +2388,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
             }
         }
+    }
+
+    /// New Folder on this Mac, as in Windows: no dialog; the folder is made with the first free
+    /// default name, selected, and its name opens for editing. Escape cancels the creation (the
+    /// empty folder goes away); Enter renames.
+    private func testLocalNewFolder(in directory: URL, browser: ExplorerWindowController, action: Selector, item: NSMenuItem) async throws {
+        guard let window = browser.window else { throw SmokeFailure.failed("Missing browser") }
+        let fm = FileManager.default, base = L10n.text("folder.default")
+        func freeName() -> String {
+            var suffix = 1
+            while true {
+                let name = suffix == 1 ? base : "\(base) (\(suffix))"
+                if !fm.fileExists(atPath: directory.appendingPathComponent(name).path) { return name }
+                suffix += 1
+            }
+        }
+        func editor() -> NSTextView? { window.firstResponder as? NSTextView }
+        func create() async throws -> String {
+            let name = freeName()
+            NSApp.sendAction(action, to: item.target, from: item)
+            try await waitForCondition("new folder \(name) selected and named in the list") {
+                guard window.attachedSheet == nil, !FileCommands.shared.isBusy, !browser.session.isLoading,
+                      fm.fileExists(atPath: directory.appendingPathComponent(name).path),
+                      browser.table.numberOfSelectedRows == 1, browser.visibleEntries.indices.contains(browser.table.selectedRow),
+                      browser.visibleEntries[browser.table.selectedRow].name == name, let field = editor() else { return false }
+                return field.string == name && field.selectedRange().length == (name as NSString).length
+            }
+            return name
+        }
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(browser.fileListView)
+        let first = try await create()
+        try sendKey("\u{1b}", code: 53, flags: [], to: browser)
+        guard editor() == nil else { throw SmokeFailure.failed("Escape left the new folder's name open") }
+        try await waitForCondition("Escape cancelled the new folder") {
+            !fm.fileExists(atPath: directory.appendingPathComponent(first).path) && !FileCommands.shared.isBusy
+                && !browser.visibleEntries.contains { $0.name == first }
+        }
+        let second = try await create()
+        guard second == first else { throw SmokeFailure.failed("The cancelled folder's name \(first) was not free again") }
+        guard let field = editor() else { throw SmokeFailure.failed("Missing new folder editor") }
+        field.insertText("NewLocalFolderSmoke", replacementRange: field.selectedRange())
+        try sendKey("\r", code: 36, flags: [], to: browser)
+        let renamed = directory.appendingPathComponent("NewLocalFolderSmoke")
+        try await waitForCondition("new folder renamed in the list") {
+            fm.fileExists(atPath: renamed.path) && !fm.fileExists(atPath: directory.appendingPathComponent(second).path) && !FileCommands.shared.isBusy
+        }
+        try fm.removeItem(at: renamed)
+        try await waitForListing(browser)
     }
 
     private func testCloudReconnect(_ browser: ExplorerWindowController) async throws {
@@ -4294,7 +4429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             try await waitForListing(browser)
             try await waitForCondition("listing of \(url.lastPathComponent) shown") { same(browser.session.history.current.url, url) && !browser.session.isLoading }
         }
-        func shown(_ group: FolderNode) -> [URL] { (group.children ?? []).map(\.url) }
+        func shownRecents() -> [URL] { FolderTreeController.recentsAsShown ?? [] }
         let documents = root.appendingPathComponent("Documents"), downloads = root.appendingPathComponent("Downloads")
         let archive = root.appendingPathComponent("Archive"), projects = documents.appendingPathComponent("Projects")
         let trash = root.appendingPathComponent("Box/.Trash")
@@ -4306,12 +4441,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try await waitForCondition("first folder recorded") { same(shortcuts.visibleRecents().first, root) }
         try await waitForCondition("recent group shown") { outline.row(forItem: tree.recentsRoot) >= 0 }
 
-        // Visits go on top; a folder opened again keeps its row in the tree while the group is in use.
+        // As Quick access in Windows 11, each group is one row of the tree: its folders show in the list only.
+        guard !outline.isExpandable(tree.favoritesRoot), !outline.isExpandable(tree.recentsRoot),
+              outline.numberOfChildren(ofItem: tree.favoritesRoot) == 0, outline.numberOfChildren(ofItem: tree.recentsRoot) == 0 else {
+            throw SmokeFailure.failed("A shortcut group shows folders under it in the tree")
+        }
+
+        // Visits go on top; a folder opened again keeps its place while the group is in use.
         try await visit(documents)
         try await visit(downloads)
         guard same(shortcuts.visibleRecents().first, downloads) else { throw SmokeFailure.failed("Last visit not first") }
         try await visit(documents)
-        let order = shown(tree.recentsRoot)
+        let order = shownRecents()
         guard order.count == 3, same(order[0], downloads), same(order[1], documents), same(order[2], root) else {
             throw SmokeFailure.failed("Recent rows moved while in use: \(order.map(\.lastPathComponent))")
         }
@@ -4326,7 +4467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try await visit(projects)
         browser.toggleCurrentFolderFavorite(nil)
         guard shortcuts.favorites.count == 2, same(shortcuts.favorites.first, archive), same(shortcuts.favorites.last, projects),
-              shown(tree.favoritesRoot).count == 2 else { throw SmokeFailure.failed("Favorites not added in order: \(shortcuts.favorites.map(\.path)) shown \(shown(tree.favoritesRoot).count) archive \(archive.path) projects \(projects.path)") }
+              outline.numberOfChildren(ofItem: tree.favoritesRoot) == 0 else { throw SmokeFailure.failed("Favorites not added in order: \(shortcuts.favorites.map(\.path)) archive \(archive.path) projects \(projects.path)") }
 
         // Control+1 opens the first favorite from the Navigate menu.
         let favoritesMenu = NSApp.mainMenu?.items.compactMap(\.submenu)
@@ -4337,55 +4478,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try await waitForListing(browser)
         try await waitForCondition("first favorite opened") { same(browser.session.history.current.url, archive) }
 
-        // A favorite clicked in the tree stays selected there, and its folders open under it,
-        // without the tree jumping to the folder's own place.
-        let inner = archive.appendingPathComponent("Inner")
-        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
-        guard let archiveNode = tree.favoritesRoot.children?.first(where: { same($0.url, archive) }) else {
-            throw SmokeFailure.failed("Missing Archive favorite row")
-        }
-        browser.window?.makeFirstResponder(outline)
-        outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: archiveNode)), byExtendingSelection: false)
-        try await waitForListing(browser)
-        try await waitForCondition("favorite kept selected") { outline.item(atRow: outline.selectedRow) as AnyObject? === archiveNode }
-        outline.expandItem(archiveNode)
-        try await waitForCondition("favorite folders read") { archiveNode.children?.contains { same($0.url, inner) } == true && outline.isItemExpanded(archiveNode) }
-        guard let innerNode = archiveNode.children?.first(where: { same($0.url, inner) }) else { throw SmokeFailure.failed("Missing Inner under the favorite") }
-        outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: innerNode)), byExtendingSelection: false)
-        try await waitForCondition("folder inside the favorite opened") { same(browser.session.history.current.url, inner) && !browser.session.isLoading }
-        guard outline.item(atRow: outline.selectedRow) as AnyObject? === innerNode else {
-            throw SmokeFailure.failed("Tree left the favorite for \((outline.item(atRow: outline.selectedRow) as? FolderNode)?.url.path ?? "nothing")")
-        }
-
-        // Reading the tree again (after any file operation) keeps the folder selected inside the favorite.
-        tree.refresh()
-        try await Task.sleep(for: .milliseconds(500))
-        guard outline.item(atRow: outline.selectedRow) as AnyObject? === innerNode else {
-            throw SmokeFailure.failed("Tree refresh left the favorite for \((outline.item(atRow: outline.selectedRow) as? FolderNode)?.url.path ?? "nothing")")
-        }
-
-        // With the tree holding the keyboard, the file commands act on its folder, as in the list.
-        guard browser.window?.firstResponder === outline, browser.acceptsFileCommands else { throw SmokeFailure.failed("Tree folder not accepted by the file commands") }
-        for action in [#selector(ExplorerWindowController.properties(_:)), #selector(ExplorerWindowController.trashFiles(_:)),
-                       #selector(ExplorerWindowController.renameFile(_:)), #selector(ExplorerWindowController.copyFiles(_:))] {
-            guard browser.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")) else {
-                throw SmokeFailure.failed("Tree command disabled: \(action)")
-            }
-        }
-        guard let innerMenu = outline.contextMenuForRow?(outline.row(forItem: innerNode)),
-              innerMenu.indexOfItem(withTitle: L10n.text("command.properties")) >= 0,
-              innerMenu.indexOfItem(withTitle: L10n.text("command.trash")) >= 0 else { throw SmokeFailure.failed("Tree folder menu lacks the list's commands") }
-        browser.window?.makeFirstResponder(browser.fileListView)
-        try FileManager.default.removeItem(at: inner)
-
-        // The tree's context menu removes a favorite.
-        guard let projectsNode = tree.favoritesRoot.children?.last, let treeMenu = outline.contextMenuForRow?(outline.row(forItem: projectsNode)) else {
-            throw SmokeFailure.failed("Missing favorite row menu")
-        }
-        let remove = treeMenu.indexOfItem(withTitle: L10n.text("favorites.remove"))
-        guard remove >= 0 else { throw SmokeFailure.failed("Missing Remove from favorites in the tree") }
-        treeMenu.performActionForItem(at: remove)
-        guard shortcuts.favorites.count == 1, shown(tree.favoritesRoot).count == 1 else { throw SmokeFailure.failed("Favorite not removed") }
+        // The list's context menu takes a folder out of the favorites.
+        try await visit(root)
+        browser.rebuildContextMenu(menu, entries: [FileEntry(url: projects, name: "Projects", isDirectory: true)])
+        let remove = menu.indexOfItem(withTitle: L10n.text("favorites.remove"))
+        guard remove >= 0 else { throw SmokeFailure.failed("Missing Remove from favorites in the list menu") }
+        menu.performActionForItem(at: remove)
+        guard shortcuts.favorites.count == 1 else { throw SmokeFailure.failed("Favorite not removed") }
 
         // A Trash is never recorded.
         try await visit(trash)
@@ -4466,14 +4565,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         shortcuts.removeFavorite(gone)
 
-        // The recent folders, in the order the tree shows them.
+        // A column sorts the group, apart from the order of the folders; Default order brings the
+        // group's own order back.
+        shortcuts.addFavorite(downloads)
+        try await waitForCondition("second favorite listed") { !browser.session.isLoading && browser.visibleEntries.count == 2 }
+        guard let tab = browser.workspace.activeTab else { throw SmokeFailure.failed("Missing tab") }
+        let folderSort = (tab.sortKey, tab.sortAscending)
+        browser.table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: false)]
+        guard browser.visibleEntries.map(\.name) == ["Downloads", "Archive"], tab.groupSortKey == .name, !tab.groupSortAscending,
+              tab.sortKey == folderSort.0, tab.sortAscending == folderSort.1 else {
+            throw SmokeFailure.failed("Favorites not sorted by name: \(browser.visibleEntries.map(\.name))")
+        }
+        let groupOrder = NSMenuItem(title: "", action: #selector(ExplorerWindowController.sortInGroupOrder(_:)), keyEquivalent: "")
+        guard browser.validateMenuItem(groupOrder), groupOrder.state == .off else { throw SmokeFailure.failed("Default order unavailable in the group") }
+        // Sorted, the favorites cannot be put in order by dragging.
+        let board = NSPasteboard(name: .init("MyExplorer.FavoritesDragSmoke.\(UUID())"))
+        defer { board.releaseGlobally() }
+        guard let writer = browser.tableView(browser.table, pasteboardWriterForRow: 0), board.writeObjects([writer]) else {
+            throw SmokeFailure.failed("Missing favorite drag payload")
+        }
+        let drag = SmokeDraggingInfo(pasteboard: board, window: browser.window, source: browser.table)
+        guard browser.tableView(browser.table, validateDrop: drag, proposedRow: 1, proposedDropOperation: .above).isEmpty else {
+            throw SmokeFailure.failed("Sorted favorites accepted a reorder")
+        }
+        browser.sortInGroupOrder(nil)
+        guard browser.table.sortDescriptors.isEmpty, tab.groupSortKey == nil, browser.validateMenuItem(groupOrder), groupOrder.state == .on,
+              zip(browser.visibleEntries.map(\.url), shortcuts.favorites).allSatisfy({ same($0, $1) }) else {
+            throw SmokeFailure.failed("Default order not back: \(browser.visibleEntries.map(\.name))")
+        }
+        // In the group's order, a favorite dragged above another one moves there, and not into it.
+        guard browser.tableView(browser.table, validateDrop: drag, proposedRow: 0, proposedDropOperation: .on) == .move,
+              browser.tableView(browser.table, acceptDrop: drag, row: 0, dropOperation: .above) else {
+            throw SmokeFailure.failed("Favorite reorder refused in the list")
+        }
+        try await waitForCondition("favorites put in order in the list") {
+            !browser.session.isLoading && same(shortcuts.favorites.first, downloads) && same(browser.visibleEntries.first?.url, downloads)
+        }
+        guard FileManager.default.fileExists(atPath: downloads.path), FileManager.default.fileExists(atPath: archive.path) else {
+            throw SmokeFailure.failed("Reordering moved a folder")
+        }
+        // Outside a group, Default order is off.
+        try await visit(root)
+        guard !browser.validateMenuItem(groupOrder), tab.sortKey == folderSort.0 else { throw SmokeFailure.failed("Default order outside a group") }
+        shortcuts.removeFavorite(downloads)
+
+        // The recent folders, in the group's stable order.
         browser.window?.makeFirstResponder(outline)
         outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: tree.recentsRoot)), byExtendingSelection: false)
         try await waitForCondition("recent folders listed") {
             browser.session.history.current.url == FolderShortcutGroup.recents.url && !browser.session.isLoading
-                && browser.visibleEntries.count == shown(tree.recentsRoot).count
+                && browser.visibleEntries.count == shownRecents().count
         }
-        let recentRows = browser.visibleEntries.map(\.url), treeRows = shown(tree.recentsRoot)
+        let recentRows = browser.visibleEntries.map(\.url), treeRows = shownRecents()
         guard !recentRows.isEmpty, zip(recentRows, treeRows).allSatisfy({ same($0, $1) }),
               outline.item(atRow: outline.selectedRow) as AnyObject? === tree.recentsRoot,
               browser.address.stringValue == recentsTitle, browser.window?.title.contains(recentsTitle) == true else {
@@ -4894,6 +5037,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try await waitForListing(controller)
         try await waitForCondition("tree refresh preserves expansion") {
             !treeRoot.loading && controller.tree.outline.isItemExpanded(treeRoot) && treeRoot.children?.contains { $0.url.path == renamed.path } == false
+        }
+    }
+
+    /// Several browser windows, as in Windows: each with its own tabs; closing one leaves the app open.
+    private func testMultipleWindows(root: URL, first: ExplorerWindowController) async throws {
+        guard windows.count == 1, let dock = applicationDockMenu(NSApp), dock.items.count == 1,
+              dock.items[0].title == L10n.text("command.new_window") else { throw SmokeFailure.failed("Dock menu without New window") }
+        let item = dock.items[0]
+        NSApp.sendAction(item.action!, to: item.target, from: item)
+        try await waitForCondition("second window in front") { self.windows.count == 2 && NSApp.keyWindow === self.windows[1].window }
+        let second = windows[1]
+        try await waitForListing(second)
+        guard second.session.history.current.url.explorerIdentity == first.session.history.current.url.explorerIdentity,
+              second.workspace !== first.workspace, second.window?.frame != first.window?.frame, controller === second else {
+            throw SmokeFailure.failed("New window did not open on the front window's folder, apart from it")
+        }
+        second.navigate(.visit(root.appendingPathComponent("Documents")))
+        try await waitForListing(second)
+        guard first.session.history.current.url.explorerIdentity == root.explorerIdentity else { throw SmokeFailure.failed("The windows share their navigation") }
+        second.newFolder(nil)
+        guard FileCommands.shared.owner === second else { throw SmokeFailure.failed("Second window's command reported elsewhere") }
+        try await waitForCondition("new folder made in the second window") { !FileCommands.shared.isBusy && second.window?.firstResponder is NSTextView }
+        try sendKey("\u{1b}", code: 53, flags: [], to: second)
+        try await waitForCondition("new folder cancelled") { !FileCommands.shared.isBusy }
+        try await testParallelOperations(root: root, first: first, second: second)
+        // File › New window: a third, then closed by its button.
+        guard let fileItem = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first(where: { $0.action == #selector(newWindow(_:)) }),
+              fileItem.keyEquivalent == "n", fileItem.keyEquivalentModifierMask == .command else { throw SmokeFailure.failed("File menu without New window") }
+        newWindow(fileItem)
+        try await waitForCondition("third window") { self.windows.count == 3 }
+        windows[2].window?.standardWindowButton(.closeButton)?.performClick(nil)
+        try await waitForCondition("third window closed, app open") { self.windows.count == 2 }
+        // A language change makes both windows again, each in its place and on its folder.
+        changeLanguage(.english)
+        try await waitForCondition("both windows rebuilt in English") {
+            self.windows.count == 2 && self.windows.allSatisfy { $0.window?.isVisible == true } && NSApp.mainMenu?.items.dropFirst().first?.title == L10n.text("menu.file")
+        }
+        guard windows[1].session.history.current.url.lastPathComponent == "Documents",
+              windows[0].session.history.current.url.explorerIdentity == root.explorerIdentity else { throw SmokeFailure.failed("Language change lost a window's folder") }
+        changeLanguage(.portuguese)
+        try await waitForCondition("back to Portuguese") { self.windows.count == 2 && self.windows.allSatisfy { $0.window?.isVisible == true } }
+        let remaining = windows[0]
+        windows[1].window?.makeKeyAndOrderFront(nil)
+        windows[1].window?.standardWindowButton(.closeButton)?.performClick(nil)
+        try await waitForCondition("one window left") { self.windows.count == 1 }
+        guard controller === remaining, remaining.window?.isVisible == true, FileCommands.shared.owner === remaining else {
+            throw SmokeFailure.failed("Closing a window left no usable window")
+        }
+    }
+
+    /// Two operations at once, from two windows: a copy held paused does not hold back another copy
+    /// of the same file elsewhere; a move of that file waits for its turn, and both then finish.
+    private func testParallelOperations(root: URL, first: ExplorerWindowController, second: ExplorerWindowController) async throws {
+        let fm = FileManager.default, commands = FileCommands.shared
+        let file = root.appendingPathComponent("Parallel.txt"), payload = Data("parallel".utf8)
+        let folders = ["ParallelA", "ParallelB", "ParallelC"].map { root.appendingPathComponent($0) }
+        for folder in folders { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { for folder in folders { try? fm.removeItem(at: folder) }; try? fm.removeItem(at: file) }
+        try payload.write(to: file)
+        commands.claim(first)
+        guard commands.transfer([file], to: folders[0], move: false), let held = commands.jobs.last else { throw SmokeFailure.failed("First copy did not start") }
+        commands.togglePause(held)
+        try await Task.sleep(for: .milliseconds(70))
+        guard !fm.fileExists(atPath: folders[0].appendingPathComponent("Parallel.txt").path) else { throw SmokeFailure.failed("Pause did not hold the first copy") }
+        commands.claim(second)
+        guard commands.transfer([file], to: folders[1], move: false), commands.jobs.count == 2, commands.jobs.last?.owner === second else {
+            throw SmokeFailure.failed("Second copy did not start beside the first")
+        }
+        try await waitForCondition("second copy finished while the first is paused") {
+            commands.jobs.count == 1 && (try? Data(contentsOf: folders[1].appendingPathComponent("Parallel.txt"))) == payload
+        }
+        guard commands.jobs.first === held, !fm.fileExists(atPath: folders[0].appendingPathComponent("Parallel.txt").path) else {
+            throw SmokeFailure.failed("The paused copy did not stay paused")
+        }
+        // Moving the same file must wait for the copy reading it.
+        guard commands.transfer([file], to: folders[2], move: true) else { throw SmokeFailure.failed("Move did not start") }
+        try await Task.sleep(for: .milliseconds(600))
+        guard commands.jobs.count == 2, fm.fileExists(atPath: file.path),
+              NSApp.windows.contains(where: { $0 is NSPanel && $0.isVisible && $0.title == L10n.text("operation.title") }) else {
+            throw SmokeFailure.failed("Move did not wait for its turn in the operations window")
+        }
+        commands.togglePause(held)
+        try await waitForCondition("both finished in order") { !commands.isBusy }
+        guard (try? Data(contentsOf: folders[0].appendingPathComponent("Parallel.txt"))) == payload,
+              (try? Data(contentsOf: folders[2].appendingPathComponent("Parallel.txt"))) == payload, !fm.fileExists(atPath: file.path) else {
+            throw SmokeFailure.failed("Parallel operations did not all finish")
         }
     }
 

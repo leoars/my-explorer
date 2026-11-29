@@ -9,6 +9,7 @@
 "menu.navigate" = "Navigation";
 "menu.language" = "Langue";
 "language.system" = "Système";
+"command.new_window" = "Nouvelle fenêtre";
 "command.new_tab" = "Nouvel onglet";
 "command.close_tab" = "Fermer l’onglet";
 "command.cut_text" = "Couper le texte";
@@ -125,6 +126,7 @@
 "properties.folders.one" = "%@ dossier";
 "properties.folders.other" = "%@ dossiers";
 "properties.contents_format" = "%@, %@";
+"properties.multiple_kinds" = "Plusieurs types";
 
 // Archive operation errors
 "archive.error.invalidSelection" = "Sélectionnez au moins un fichier ou un dossier local.";
@@ -218,6 +220,7 @@
 "deletion.count" = "%@ éléments dans le plan";
 "deletion.partial" = "La suppression a été interrompue. Certains éléments ont peut-être été supprimés. Actualisez la liste pour vérifier.";
 "deletion.changed" = "Les éléments ont changé depuis la planification. Préparez à nouveau la suppression.";
+"deletion.permission_denied" = "Vous n’avez pas l’autorisation de placer ces éléments dans la Corbeille.";
 "cloud.empty" = "Aucune connexion configurée. Utilisez Affichage → Gérer les connexions.";
 
 /* Local file preview pane */
@@ -602,6 +605,7 @@
 "view.mode.large_icons" = "Grandes icônes";
 "view.mode.gallery" = "Galerie";
 "view.sort_by" = "Trier par";
+"view.sort.group_order" = "Ordre par défaut";
 "view.sort.ascending" = "Croissant";
 "view.sort.descending" = "Décroissant";
 "command.new" = "Nouveau";

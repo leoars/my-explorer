@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import AVFoundation
+import ExplorerCore
 
 /// Owns every AV resource until the UI has detached it. AVFoundation cancellation and
 /// final release can wait on filesystem I/O, so neither is allowed on the main actor.
@@ -47,7 +48,9 @@ final class MediaPlaybackSession: @unchecked Sendable {
         guard registry.insert(session, id: session.id, maximum: maximumSessionCount) else { return nil }
         let timer = DispatchWorkItem { [weak session] in session?.expirePreparation() }
         session.timeoutWork = timer
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0.01, timeout), execute: timer)
+        // An AVI is first copied into a movie the player opens: a long one needs more time.
+        let avi = AVIRemuxer.isAVI(url)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0.01, avi ? max(timeout, 600) : timeout), execute: timer)
         session.queue.async { session.begin(url: url, loader: loader) }
         return session
     }
@@ -76,6 +79,26 @@ final class MediaPlaybackSession: @unchecked Sendable {
             finishRetirementIfPossible()
             return
         }
+        if AVIRemuxer.isAVI(url) {
+            loadingTask = Task.detached(priority: .userInitiated) { [self] in
+                let movie = try? await AVIPlayableCopy.movie(for: url)
+                queue.async { [self] in
+                    loadingTask = nil
+                    guard let movie, !lock.withLock({ retirementRequested }) else {
+                        loadingFinished = true
+                        if movie == nil { requestRetirement(result: .unavailable) }
+                        finishRetirementIfPossible()
+                        return
+                    }
+                    open(movie, loader: loader)
+                }
+            }
+            return
+        }
+        open(url, loader: loader)
+    }
+
+    private func open(_ url: URL, loader: @escaping Loader) {
         let asset = AVURLAsset(url: url, options: [
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
         ])

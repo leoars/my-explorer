@@ -8,22 +8,25 @@ import CryptoKit
 public actor LocalTransferService {
     private var history: [LocalTransferRecord] = []
     private let historyLimit: Int
-    private var occupied = false
+    /// Transfers run together (the operation gate keeps them off each other's items); an Undo or
+    /// the clearing of the history runs alone.
+    private var transfers = 0
+    private var exclusive = false
     private let hooks: LocalTransferHooks
     private var retainedRecoveryRoots: Set<String> = []
     public init(historyLimit: Int = 20) { self.historyLimit = min(100, max(1, historyLimit)); hooks = LocalTransferHooks() }
     init(historyLimit: Int = 20, hooks: LocalTransferHooks) {
         self.historyLimit = min(100, max(1, historyLimit)); self.hooks = hooks
     }
-    public var canUndo: Bool { !history.isEmpty && !occupied }
+    public var canUndo: Bool { !history.isEmpty && transfers == 0 && !exclusive }
     public var undoKind: LocalTransferKind? { history.last?.kind }
 
     public func transfer(sources: [URL], to destination: URL, move: Bool,
                          resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
                          progress: (@Sendable (StorageTransferProgress) -> Void)? = nil,
                          control: LocalTransferControl = LocalTransferControl()) async throws -> [URL] {
-        guard !occupied else { throw LocalTransferFailure(.busy) }
-        occupied = true; defer { occupied = false }
+        guard !exclusive else { throw LocalTransferFailure(.busy) }
+        transfers += 1; defer { transfers -= 1 }
         var actions: [LocalTransferAction] = [], completed: [URL] = []
         do {
             let privateRoots = history.flatMap { $0.actions.flatMap { [$0.roots.destination] + ($0.roots.source.map { [$0] } ?? []) } }
@@ -53,16 +56,22 @@ public actor LocalTransferService {
 
     func recordTrash(_ origin: TrashRestoreOrigin, at location: URL, group: UUID) async {
         let item = TrashedItem(origin: origin, location: location)
-        if history.last?.trashGroup == group {
-            history[history.count - 1].trashed.append(item)
+        // Other operations may have finished since this deletion began: its record moves to the
+        // end, so that Undo takes back what finished last.
+        if let index = history.lastIndex(where: { $0.trashGroup == group }) {
+            var record = history.remove(at: index)
+            record.trashed.append(item)
+            history.append(record)
         } else {
             await appendRecord(LocalTransferRecord(kind: .trash, actions: [], trashGroup: group, trashed: [item]))
         }
     }
 
     func recordS3Trash(_ item: S3DeletedItem, group: UUID) async {
-        if history.last?.trashGroup == group {
-            history[history.count - 1].s3Items.append(item)
+        if let index = history.lastIndex(where: { $0.trashGroup == group }) {
+            var record = history.remove(at: index)
+            record.s3Items.append(item)
+            history.append(record)
         } else {
             await appendRecord(LocalTransferRecord(kind: .trash, actions: [], trashGroup: group, s3Items: [item]))
         }
@@ -71,9 +80,9 @@ public actor LocalTransferService {
     public func undo(resolveTrashConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice = { _ in .cancel },
                      progress: (@Sendable (StorageTransferProgress) -> Void)? = nil,
                      control: LocalTransferControl = LocalTransferControl()) async throws -> [URL] {
-        guard !occupied else { throw LocalTransferFailure(.busy) }
+        guard transfers == 0, !exclusive else { throw LocalTransferFailure(.busy) }
         guard var record = history.last else { throw LocalTransferFailure(.undoUnavailable) }
-        occupied = true; defer { occupied = false }
+        exclusive = true; defer { exclusive = false }
         if record.kind == .trash {
             return try await restoreTrash(record, resolveConflict: resolveTrashConflict, control: control)
         }
@@ -178,8 +187,8 @@ public actor LocalTransferService {
 
     /// Discards undo history after expiry/quit. Modified backups are retained for manual recovery.
     public func clearHistory() async {
-        guard !occupied else { return }
-        occupied = true; defer { occupied = false }
+        guard transfers == 0, !exclusive else { return }
+        exclusive = true; defer { exclusive = false }
         let old = history, retained = retainedRecoveryRoots; history.removeAll()
         await Task.detached { for record in old { LocalTransferFS.discard(record, retaining: retained) } }.value
     }
@@ -458,6 +467,7 @@ private struct LocalTransferSnapshot: Equatable, Sendable {
 }
 
 private enum LocalTransferFS {
+    static let kernelProvenanceAttribute = "com.apple.provenance"
     static func normalized(_ url: URL) -> URL {
         url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.appendingPathComponent(url.lastPathComponent)
     }
@@ -574,6 +584,10 @@ private enum LocalTransferFS {
         var hash = SHA256()
         var quarantine: Data?
         for name in split {
+            // The kernel stamps com.apple.provenance on items the running app renames or writes, and
+            // user code cannot set it. It is not item content: comparing it made our own rename
+            // look like an external change.
+            if name == LocalTransferFS.kernelProvenanceAttribute { continue }
             let size = getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW)
             guard size >= 0, size <= 32 * 1_048_576 else { throw LocalTransferFailure(size < 0 ? .changed : .limitExceeded) }
             var bytes = [UInt8](repeating: 0, count: size)

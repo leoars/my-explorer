@@ -9,6 +9,8 @@ import ExplorerLocalization
 final class AppAutomation {
     static let shared = AppAutomation()
     nonisolated static let files = SharedFileOperations { try await CloudAccounts.shared.client(id: $0) }
+    /// The same operations, and gate, for the window's commands: they wait for their turn on items in use.
+    nonisolated static let commands = files.waitingForTurn
     nonisolated static let deletion = StorageDeletionService(clientFactory: { try await CloudAccounts.shared.client(id: $0) }, trashLibrary: .shared)
     private(set) var service: AutomationService?
     private var broker: AutomationBroker?

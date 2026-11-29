@@ -9,6 +9,7 @@
 "menu.navigate" = "이동";
 "menu.language" = "언어";
 "language.system" = "시스템 설정";
+"command.new_window" = "새 윈도우";
 "command.new_tab" = "새 탭";
 "command.close_tab" = "탭 닫기";
 "command.cut_text" = "텍스트 오려두기";
@@ -125,6 +126,7 @@
 "properties.folders.one" = "폴더 %@개";
 "properties.folders.other" = "폴더 %@개";
 "properties.contents_format" = "%@, %@";
+"properties.multiple_kinds" = "여러 종류";
 
 // Archive operation errors
 "archive.error.invalidSelection" = "로컬 파일 또는 폴더를 하나 이상 선택하세요.";
@@ -218,6 +220,7 @@
 "deletion.count" = "계획에 포함된 항목 %@개";
 "deletion.partial" = "삭제가 중단되었습니다. 일부 항목이 삭제되었을 수 있습니다. 목록을 새로 고쳐 확인하세요.";
 "deletion.changed" = "계획을 만든 이후 항목이 변경되었습니다. 삭제 계획을 다시 만드세요.";
+"deletion.permission_denied" = "이 항목을 휴지통으로 이동할 권한이 없습니다.";
 "cloud.empty" = "설정된 연결이 없습니다. 보기 → 연결 관리 메뉴를 사용하세요.";
 
 /* Local file preview pane */
@@ -602,6 +605,7 @@
 "view.mode.large_icons" = "큰 아이콘";
 "view.mode.gallery" = "갤러리";
 "view.sort_by" = "정렬 기준";
+"view.sort.group_order" = "기본 순서";
 "view.sort.ascending" = "오름차순";
 "view.sort.descending" = "내림차순";
 "command.new" = "새로 만들기";

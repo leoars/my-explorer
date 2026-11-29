@@ -19,6 +19,9 @@ public struct StorageDeletionFailure: Error, Codable, Sendable {
     public enum Reason: String, Codable, Sendable {
         case invalidPlan, expiredPlan, reusedPlan, recursiveRequired, unsafePath, unsupportedEntry
         case limitExceeded, notFound, changed, cancelled, notAuthorized, io, cloud, indeterminate
+        /// The file system refused the move to the Trash to this user (an item owned by another user,
+        /// or a folder this user may not change). The window can retry it with the administrator.
+        case permissionDenied
     }
     public let reason: Reason
     public let completed: [URL]
@@ -51,10 +54,18 @@ public struct SystemStorageTrash: StorageTrash {
             do { try LocalTransferRecovery.assertExportable(url) }
             catch { throw StorageDeletionFailure(Task.isCancelled ? .cancelled : .unsupportedEntry) }
             var result: NSURL?
-            try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+            do { try FileManager.default.trashItem(at: url, resultingItemURL: &result) }
+            catch where Self.isPermissionFailure(error) { throw StorageDeletionFailure(.permissionDenied) }
             return result as URL?
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+    static func isPermissionFailure(_ error: any Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteNoPermissionError { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(EACCES) || error.code == Int(EPERM) { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError { return isPermissionFailure(underlying) }
+        return false
     }
 }
 
@@ -86,6 +97,8 @@ public actor StorageDeletionService {
         self.clientFactory = clientFactory; self.trash = trash; self.clock = clock
         self.limits = limits; lifetime = planLifetime
     }
+    /// What a plan will remove, while it is still to be carried out.
+    public func sources(ofPlan id: UUID) -> [URL]? { plans[id]?.preview.sources }
     public func discard(planID: UUID) {
         plans.removeValue(forKey: planID)
         if running.contains(planID) { revoked.insert(planID) }
@@ -597,10 +610,15 @@ private struct DeletionLocalSnapshot: Equatable, Sendable {
         let identity = DeletionIdentity(info)
         var parentInfo = Darwin.stat()
         guard fstat(parentFD, &parentInfo) == 0, parentInfo.st_dev == identity.device else { throw StorageDeletionFailure(.unsafePath) }
-        guard identity.type == S_IFREG || identity.type == S_IFDIR else { throw StorageDeletionFailure(.unsupportedEntry) }
+        // The item goes to the Trash whole, in one rename: a symbolic link, a socket or a named pipe
+        // in it goes along as it is, and what a link points to is never touched. Device files stay out.
+        let leaves: Set<UInt16> = [S_IFREG, S_IFLNK, S_IFIFO, S_IFSOCK]
+        guard identity.type == S_IFDIR || leaves.contains(identity.type) else { throw StorageDeletionFailure(.unsupportedEntry) }
         items[url] = identity
         guard identity.type == S_IFDIR else { return }
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        // A folder this user may not read is checked by its own identity only; it still moves whole.
+        if fd < 0, errno == EACCES || errno == EPERM { return }
         guard fd >= 0 else { throw StorageDeletionFailure(.changed) }
         defer { close(fd) }
         var opened = Darwin.stat()

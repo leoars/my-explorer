@@ -103,14 +103,14 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     var canBeFavorite: ((URL) -> Bool)?
     /// The places that are always there, from the home folder to the Trash.
     private var fixedRoots: [FolderNode]
-    /// The person's favorite folders and the folders opened most recently, above the places.
+    /// The person's favorite folders and the folders opened most recently, above the places. As
+    /// Quick access in Windows 11, each group is one row: its folders show in the list, not under it.
     let favoritesRoot = FolderNode(url: FolderShortcutGroup.favorites.url, title: L10n.text("tree.favorites"), symbol: "favorite", isGroup: true)
     let recentsRoot = FolderNode(url: FolderShortcutGroup.recents.url, title: L10n.text("tree.recents"), symbol: "recent", isGroup: true)
     private var shortcutsShown: [FolderNode] = []
-    /// The recent folders in the order the tree last showed them, for the list that opens the
-    /// group (`FolderShortcutGroup.recents`); nil before any tree was built.
+    /// The recent folders in the order the list shows them (`FolderShortcutGroup.recents`): a folder
+    /// opened again keeps its place while the app runs; nil before any tree was built.
     private(set) static var recentsAsShown: [URL]?
-    private var shortcutsExpandedOnce = Set<ObjectIdentifier>()
     private var roots: [FolderNode] { shortcutsShown + fixedRoots }
     private let mobileRoot = FolderNode(url: URL(string: "myexplorer-devices:///")!, title: L10n.text("devices.title"), symbol: "iphone", isGroup: true)
     private var mobileDevices: AppleMobileDevices?
@@ -130,8 +130,6 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
     /// The folder the tree is opening its way to, while branches are still being read.
     private var revealTarget: URL?
-    /// Where the way to `revealTarget` starts when it runs inside a favorite or recent folder.
-    private var revealStart: FolderNode?
     private var dragHoverNode: FolderNode?
     private var dragHoverTimer: Timer?
     private var dragExpansionAllowed = false
@@ -195,54 +193,33 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
 
     @objc private func presenceChanged(_ notification: Notification) { reloadShortcuts() }
 
-    /// Rebuilds the two groups from the preferences, keeping the nodes (and so their open
-    /// branches) of the folders that are still there. Each group opens by itself the first time
-    /// it appears; after that it stays as the person left it.
+    /// Shows or hides the two groups as the preferences say.
     ///
     /// The recent folders do not change places while they are in use: a folder opened again stays
-    /// where it is (walking down the group with the keyboard, or clicking one row after another,
+    /// where it is (walking down the list with the keyboard, or opening one folder after another,
     /// would otherwise make the rows jump), and only folders new to the group go on top. The full
-    /// order comes back when the tree is built again.
+    /// order comes back when the app starts again.
     func reloadShortcuts() {
         let shortcuts = ExplorerStyle.folderShortcuts
         let recents = FolderShortcutGroup.stableRecents(shortcuts.visibleRecents(exists: FolderPresence.shared.exists),
-                                                        shown: recentsRoot.children?.map(\.url) ?? [])
+                                                        shown: Self.recentsAsShown ?? [])
         Self.recentsAsShown = recents
-        func fill(_ group: FolderNode, with urls: [URL]) {
-            let previous = Dictionary((group.children ?? []).map { ($0.url.explorerIdentity, $0) }, uniquingKeysWith: { first, _ in first })
-            let nodes = urls.map { url in
-                previous[url.explorerIdentity] ?? FolderNode(url: url, title: Self.displayName(url))
-            }
-            let kept = Set(nodes.map(ObjectIdentifier.init))
-            for node in previous.values where !kept.contains(ObjectIdentifier(node)) { node.stopObserving() }
-            group.children = nodes
-        }
-        fill(favoritesRoot, with: shortcuts.favorites)
-        fill(recentsRoot, with: recents)
         // An empty favorites group stays, as the place to drop folders on; an empty recents one goes.
         let shown = (shortcuts.showFavorites ? [favoritesRoot] : []) + (shortcuts.showRecents && !recents.isEmpty ? [recentsRoot] : [])
+        guard shown.map(ObjectIdentifier.init) != shortcutsShown.map(ObjectIdentifier.init) else { return }
         let selectedNode = outline.item(atRow: outline.selectedRow) as? FolderNode
         let selectedURL = selectedNode?.url
         selecting = true
-        if shown.map(ObjectIdentifier.init) != shortcutsShown.map(ObjectIdentifier.init) {
-            for group in shortcutsShown where !shown.contains(where: { $0 === group }) { group.children?.forEach { $0.stopObserving() } }
-            shortcutsShown = shown
-            // Before the tree is on screen it has no rows to redo; reloading the whole outline then
-            // would also leave its one column at its first, narrow width.
-            if outline.window != nil { outline.reloadData() } else { outline.reloadItem(nil, reloadChildren: true) }
-        } else {
-            for group in shown { outline.reloadItem(group, reloadChildren: true) }
-        }
-        for group in shown where shortcutsExpandedOnce.insert(ObjectIdentifier(group)).inserted {
-            expandFromCode { outline.expandItem(group) }
-        }
+        shortcutsShown = shown
+        // Before the tree is on screen it has no rows to redo; reloading the whole outline then
+        // would also leave its one column at its first, narrow width.
+        if outline.window != nil { outline.reloadData() } else { outline.reloadItem(nil, reloadChildren: true) }
         selecting = false
         restoreSelection(selectedNode, url: selectedURL)
     }
 
     /// Selects again, after a branch was read again, the row that was selected: the same node
-    /// while it is still in the tree, so that a folder browsed inside the favorites or the recent
-    /// folders stays there, and otherwise the folder wherever it shows.
+    /// while it is still in the tree, and otherwise the folder wherever it shows.
     private func restoreSelection(_ node: FolderNode?, url: URL?) {
         if let node, outline.row(forItem: node) >= 0 {
             selecting = true
@@ -276,31 +253,18 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard !node.isGroup, node.savedSearch == nil, node.volume == nil, !node.volumeLink,
               node !== trashRoot, node !== mobileRoot else { return nil }
         if node.url.isFileURL {
-            // The computer and the list of volumes keep their own menu; so does a favorite or recent
-            // folder that is gone, which can only be taken out of its group.
+            // The computer and the list of volumes keep their own menu.
             guard node.url.path != "/", node.url.standardizedFileURL.path != "/Volumes" else { return nil }
-            if outline.parent(forItem: node) as AnyObject? === favoritesRoot || outline.parent(forItem: node) as AnyObject? === recentsRoot,
-               !FolderPresence.shared.exists(node.url) { return nil }
         } else {
             guard let location = RemoteLocation.parse(node.url), !location.key.isEmpty else { return nil }
         }
-        // A place is protected wherever it shows: at the top, as a favorite or inside the home folder.
+        // A place is protected wherever it shows: at the top or inside the home folder.
         return (FileEntry(url: node.url, name: node.url.lastPathComponent, isDirectory: true, kind: "Folder"), isPlace(node.url))
     }
 
     /// Whether the folder is one of the places at the top of the tree (the home folder, Documents...).
     func isPlace(_ url: URL) -> Bool {
         fixedRoots.contains { !$0.isGroup && $0.url.isFileURL && $0.url.explorerIdentity == url.explorerIdentity }
-    }
-
-    /// Whether the node is one of the favorites or recent folders, or a folder inside one of them.
-    private func isInShortcutGroup(_ node: FolderNode) -> Bool {
-        var parent = outline.parent(forItem: node) as? FolderNode
-        while let current = parent {
-            if current === favoritesRoot || current === recentsRoot { return true }
-            parent = outline.parent(forItem: current) as? FolderNode
-        }
-        return false
     }
 
     func saveSearch(_ search: ExplorerSavedSearch) throws {
@@ -430,7 +394,6 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         outline.collapseItem(nil, collapseChildren: true)
         outline.reloadData()
         selecting = false
-        shortcutsExpandedOnce.removeAll()
         reloadShortcuts()
     }
 
@@ -439,7 +402,6 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         for (node, key) in zip(fixedRoots, keys) { node.title = L10n.text(key) }
         favoritesRoot.title = L10n.text("tree.favorites")
         recentsRoot.title = L10n.text("tree.recents")
-        for node in (favoritesRoot.children ?? []) + (recentsRoot.children ?? []) { node.title = Self.displayName(node.url) }
         mobileDevices?.relocalize()
         mobileRoot.title = L10n.text("devices.title")
         searchRoot.title = L10n.text("search.saved")
@@ -453,25 +415,6 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// Follows the folder open in the list: selects it and, when the option is on, first opens the
     /// branches that lead to it.
     func show(_ url: URL) {
-        // Inside a favorite or recent folder, the tree goes on from there and does not jump to the
-        // folder's own place.
-        if let branch = shortcutBranch(holding: url) {
-            if branch.url.explorerIdentity == url.explorerIdentity {
-                revealTarget = nil; revealStart = nil
-                select(branch)
-                return
-            }
-            if ExplorerStyle.browserPreferences.expandTreeToOpenFolder,
-               !ProcessInfo.processInfo.arguments.contains("--smoke-test") {
-                revealTarget = url; revealStart = branch
-                continueReveal()
-                return
-            }
-            revealTarget = nil; revealStart = nil
-            select(visibleNode(for: url, under: branch) ?? branch)
-            return
-        }
-        revealStart = nil
         // The graphical tests drive the tree by hand and expect it to stay as they left it.
         if ExplorerStyle.browserPreferences.expandTreeToOpenFolder, url.isFileURL,
            !ProcessInfo.processInfo.arguments.contains("--smoke-test") {
@@ -481,41 +424,6 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             revealTarget = nil
             selectIfVisible(url)
         }
-    }
-
-    /// The folder of the selected favorite or recent branch that holds `url`: the selected folder
-    /// itself or one of the folders above it, up to the favorite. Nil outside such a branch.
-    private func shortcutBranch(holding url: URL) -> FolderNode? {
-        guard url.isFileURL, let selected = outline.item(atRow: outline.selectedRow) as? FolderNode,
-              !selected.isGroup, isInShortcutGroup(selected) else { return nil }
-        var node: FolderNode? = selected
-        while let current = node, current !== favoritesRoot, current !== recentsRoot {
-            if Self.contains(current.url, url) { return current }
-            node = outline.parent(forItem: current) as? FolderNode
-        }
-        return nil
-    }
-
-    /// The row of `url` among the open folders under `branch`, if it is there.
-    private func visibleNode(for url: URL, under branch: FolderNode) -> FolderNode? {
-        let first = outline.row(forItem: branch)
-        guard first >= 0 else { return nil }
-        let level = outline.level(forRow: first)
-        var row = first + 1
-        while row < outline.numberOfRows, outline.level(forRow: row) > level {
-            if let node = outline.item(atRow: row) as? FolderNode, node.url.explorerIdentity == url.explorerIdentity { return node }
-            row += 1
-        }
-        return nil
-    }
-
-    private func select(_ node: FolderNode) {
-        let row = outline.row(forItem: node)
-        guard row >= 0 else { return }
-        selecting = true
-        outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        selecting = false
-        outline.scrollRowToVisible(row)
     }
 
     private static func contains(_ ancestor: URL, _ url: URL) -> Bool {
@@ -530,9 +438,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         // Start from the most specific location of the tree that holds the folder (Documents before
         // the home folder, the home folder before the computer).
         let candidates = roots.filter { !$0.isGroup && $0.savedSearch == nil && $0.url.isFileURL && Self.contains($0.url, target) }
-        let start = revealStart.flatMap { outline.row(forItem: $0) >= 0 && Self.contains($0.url, target) ? $0 : nil }
-        guard var node = start ?? candidates.max(by: { $0.url.standardizedFileURL.path.count < $1.url.standardizedFileURL.path.count }) else {
-            revealTarget = nil; revealStart = nil
+        guard var node = candidates.max(by: { $0.url.standardizedFileURL.path.count < $1.url.standardizedFileURL.path.count }) else {
+            revealTarget = nil
             selectIfVisible(target)
             return
         }
@@ -546,7 +453,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             guard let next = node.children?.first(where: { Self.contains($0.url, target) }) else { break }
             node = next
         }
-        revealTarget = nil; revealStart = nil
+        revealTarget = nil
         let row = outline.row(forItem: node)
         guard row >= 0 else { selectIfVisible(target); return }
         selecting = true
@@ -555,9 +462,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         outline.scrollRowToVisible(row)
     }
 
-    /// Selects the folder's row. Its place among the folders comes before a favorite or recent
-    /// shortcut to it, which is chosen only when the place is not open in the tree. The favorites
-    /// or the recent folders opened in the list select their group.
+    /// Selects the folder's row. The favorites or the recent folders opened in the list select
+    /// their group.
     func selectIfVisible(_ url: URL) {
         selecting = true
         defer { selecting = false }
@@ -567,15 +473,12 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) } else { outline.deselectAll(nil) }
             return
         }
-        var shortcut: Int?
         for row in 0..<outline.numberOfRows {
             guard let node = outline.item(atRow: row) as? FolderNode, !node.isGroup,
                   node.url.explorerIdentity == url.explorerIdentity else { continue }
-            if isInShortcutGroup(node) { shortcut = shortcut ?? row; continue }
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             return
         }
-        if let shortcut { outline.selectRowIndexes(IndexSet(integer: shortcut), byExtendingSelection: false); return }
         outline.deselectAll(nil)
     }
 
@@ -590,45 +493,32 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
                      proposedChildIndex index: Int) -> NSDragOperation {
         trackDragHover(info)
         if (item as? FolderNode) === favoritesRoot {
-            let folders = favoriteCandidates(info)
+            // Folders dropped on the group are added at the end (a copy of the shortcut, never of
+            // the folder); the favorites are put in order in the list.
+            let folders = favoriteCandidates(info).filter { !ExplorerStyle.folderShortcuts.isFavorite($0) }
             guard !folders.isEmpty else { return [] }
-            outlineView.setDropItem(favoritesRoot, dropChildIndex: index == NSOutlineViewDropOnItemIndex ? (favoritesRoot.children?.count ?? 0) : index)
-            // Reordering moves; anything new is added (a copy of the shortcut, never of the folder).
+            outlineView.setDropItem(favoritesRoot, dropChildIndex: NSOutlineViewDropOnItemIndex)
             let allowed = FileDrop.allowedOperations(for: info)
-            let reorder = folders.allSatisfy(ExplorerStyle.folderShortcuts.isFavorite)
-            if reorder, allowed.contains(.move) { return .move }
             return allowed.contains(.copy) ? .copy : allowed.contains(.move) ? .move : []
         }
         guard let node = item as? FolderNode, !node.isGroup, node.savedSearch == nil else { return [] }
-        // A favorite dragged onto another favorite is being put in order, not moved into it: the
-        // drop goes between the two rows, never into the folder.
-        if outline.parent(forItem: node) as AnyObject? === favoritesRoot, let siblings = favoritesRoot.children,
-           let position = siblings.firstIndex(where: { $0 === node }) {
-            let dragged = FileDrop.readURLs(from: info)
-            if !dragged.isEmpty, dragged.allSatisfy(ExplorerStyle.folderShortcuts.isFavorite) {
-                let rect = outline.rect(ofRow: outline.row(forItem: node))
-                let point = outline.convert(info.draggingLocation, from: nil)
-                outlineView.setDropItem(favoritesRoot, dropChildIndex: point.y > rect.midY ? position + 1 : position)
-                return FileDrop.allowedOperations(for: info).contains(.move) ? .move : []
-            }
-        }
         outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return FileDrop.operation(for: FileDrop.readURLs(from: info), to: node.url,
                                   allowed: FileDrop.allowedOperations(for: info))
     }
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         if (item as? FolderNode) === favoritesRoot {
-            let folders = favoriteCandidates(info)
-            guard !folders.isEmpty else { return false }
             let shortcuts = ExplorerStyle.folderShortcuts
-            return shortcuts.placeFavorites(folders, at: index == NSOutlineViewDropOnItemIndex ? shortcuts.favorites.count : index)
+            let folders = favoriteCandidates(info).filter { !shortcuts.isFavorite($0) }
+            guard !folders.isEmpty else { return false }
+            return shortcuts.placeFavorites(folders, at: shortcuts.favorites.count)
         }
         guard let node = item as? FolderNode, !node.isGroup, node.savedSearch == nil else { return false }
         let urls = FileDrop.readURLs(from: info)
         let action = FileDrop.operation(for: urls, to: node.url, allowed: FileDrop.allowedOperations(for: info))
         guard action == .copy || action == .move else { return false }
-        FileCommands.shared.transfer(urls, to: node.url, move: action == .move)
-        return FileCommands.shared.task != nil
+        FileCommands.shared.claim(outlineView.window?.windowController as? ExplorerWindowController)
+        return FileCommands.shared.transfer(urls, to: node.url, move: action == .move)
     }
 
     /// The dragged items that can be favorites: folders of this Mac, outside protected folders.
@@ -674,7 +564,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        if let node = item as? FolderNode, node === mobileRoot || node.savedSearch != nil { return false }
+        if let node = item as? FolderNode, node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.savedSearch != nil { return false }
         // Empty folders can receive new children; keep them retryable and observable.
         return (item as? FolderNode).map { $0 !== trashRoot && !$0.volumeLink } ?? false
     }
@@ -683,7 +573,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard let node = item as? FolderNode else { return false }
         // While a drag hovers the tree, only our delayed hover timer (or a pending reload) may expand.
         if outline.dragActive && !dragExpansionAllowed { return false }
-        if node === trashRoot || node === mobileRoot || node.savedSearch != nil || node.volumeLink { return false }
+        if node === trashRoot || node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.savedSearch != nil || node.volumeLink { return false }
         if node.isGroup { return true }
         if node.children != nil {
             let stale = node.url.isFileURL && node.watcher == nil
@@ -838,10 +728,6 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
                     as? FileNameCell) ?? FileNameCell()
         cell.identifier = NSUserInterfaceItemIdentifier("folder")
         cell.label.stringValue = node.title
-        // A favorite whose folder is gone (renamed, moved, on a volume that is not there) stays,
-        // faded, until the person removes it.
-        let missingFavorite = outline.parent(forItem: node) as AnyObject? === favoritesRoot && !FolderPresence.shared.exists(node.url)
-        cell.alphaValue = missingFavorite ? 0.45 : 1
         cell.label.font = ExplorerStyle.font(.tree)
         let icon: ExplorerIcon
         switch node.symbol {
@@ -870,14 +756,10 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         cell.setIconSize(side)
         cell.icon.imageScaling = .scaleProportionallyUpOrDown
         cell.icon.imageAlignment = .alignCenter
-        // A favorite or recent folder the sandbox refuses shows its lock before it is ever opened.
-        let shortcutParent = outline.parent(forItem: node) as AnyObject?
-        let refusedShortcut = node.failure == nil && (shortcutParent === favoritesRoot || shortcutParent === recentsRoot)
-            && FolderPresence.shared.isRefused(node.url)
-        if node.failure == nil && !refusedShortcut {
+        if node.failure == nil {
             cell.icon.image = PremiumIcons.image(icon, side: side, description: node.title)
             cell.icon.contentTintColor = nil
-        } else if refusedShortcut || Self.showsLock(node.failure) {
+        } else if Self.showsLock(node.failure) {
             // The sandbox refused the folder (App Store build): a lock, not a warning; the tooltip
             // and the list explain it and offer to grant access.
             let lock = ExplorerStyle.symbol("lock.fill", description: node.title)
@@ -909,9 +791,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             return
         }
         if node === searchRoot { outline.expandItem(node); return }
-        // As Quick access in Windows: the group opens in the list, with its folders, and in the tree.
+        // As Quick access in Windows: the group opens in the list, with its folders.
         if node === favoritesRoot || node === recentsRoot {
-            expandFromCode { outline.expandItem(node) }
             onNavigate?(node.url)
             return
         }

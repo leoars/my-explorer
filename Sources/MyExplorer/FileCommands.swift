@@ -9,38 +9,63 @@ import UniformTypeIdentifiers
 final class FileCommands: NSObject, NSWindowDelegate {
     static let shared = FileCommands()
     weak var owner: ExplorerWindowController?
-    private(set) var task: Task<Void, Never>?
-    var isBusy: Bool { task != nil }
+    /// The window a command comes from: each operation reports its results (selection, renames,
+    /// the new folder) to the window it was started in.
+    func claim(_ browser: ExplorerWindowController?) {
+        guard let browser else { return }
+        owner = browser
+    }
+    /// The operations under way, oldest first. Several run at the same time, as in Windows; the
+    /// operation gate makes those on the same items take turns.
+    private(set) var jobs: [FileJob] = []
+    var isBusy: Bool { !jobs.isEmpty }
+    /// The oldest operation under way: waiting on it again and again waits for them all.
+    var task: Task<Void, Never>? { jobs.first?.task }
     private(set) var shuttingDown = false
     var interruptionStore = OperationInterruptionStore()
-    private var cancelDecision: (@MainActor () -> Void)?
-    var hasPendingDecision: Bool { cancelDecision != nil }
-    private var activeOperationID: UUID?
+    var hasPendingDecision: Bool { jobs.contains { $0.decision != nil } }
+    /// Called once, when the last operation under way ends.
     var onIdle: (() -> Void)?
-    private var cutPaths = Set<String>()
-    private var cutChangeCount: Int?
+    private var cutPaths = Set<String>() { didSet { if cutPaths != oldValue { announceCut() } } }
+    private var cutChangeCount: Int? { didSet { if cutChangeCount != oldValue { announceCut() } } }
+    /// The items cut show their icon faded in every window, as in Windows, until they are pasted
+    /// or something else goes to the clipboard.
+    static let cutDidChange = Notification.Name("FileCommands.cutDidChange")
+    private var cutAnnouncement = false
+    func isMarkedCut(_ id: String) -> Bool {
+        cutChangeCount != nil && cutChangeCount == pasteboard.changeCount && cutPaths.contains(id)
+    }
+    private func announceCut() {
+        guard !cutAnnouncement else { return }
+        cutAnnouncement = true
+        // Both values change together: one redraw.
+        DispatchQueue.main.async {
+            self.cutAnnouncement = false
+            NotificationCenter.default.post(name: Self.cutDidChange, object: self)
+        }
+    }
+    /// Another app put something on the clipboard: the cut is over.
+    func clipboardMayHaveChanged() {
+        guard let count = cutChangeCount, count != pasteboard.changeCount else { return }
+        cutPaths = []; cutChangeCount = nil
+    }
     var pasteboard: NSPasteboard = .general
     private let clipboard = FileClipboard()
     private(set) var clipboardTask: Task<Void, Never>?
     private var pendingPaste: Task<Void, Never>?
     private var copyGeneration = 0
     private(set) var undoKind: LocalTransferKind?
-    private var localControl: LocalTransferControl?
-    private var pauseButton: NSButton?
-    private var panel: NSPanel?
-    private var panelReveal: Task<Void, Never>?
-    private var operationKey = "operation.busy"
-    private var label: NSTextField?
-    private var cancelButton: NSButton?
-    private var progressLabel: NSTextField?
-    private var progressBar: NSProgressIndicator?
-    private var conflictAlert: NSAlert?
-    private var lastProgressUpdate = Date.distantPast
+    private var operationsPanel: FileOperationsPanel?
+    /// One question at a time over the operations window; the others wait their turn.
+    private var askingQuestion = false
+    private var questionTurns: [CheckedContinuation<Void, Never>] = []
+    /// The window's commands wait for their turn on items another operation is using.
+    private nonisolated static var files: SharedFileOperations { AppAutomation.commands }
     var pasteURLs: [URL] {
         FileClipboard.readURLs(from: pasteboard)
     }
     func canCut(_ entries: [FileEntry]) -> Bool {
-        guard !isBusy, !shuttingDown, let first = entries.first else { return false }
+        guard !shuttingDown, let first = entries.first else { return false }
         if first.url.isFileURL { return entries.allSatisfy { $0.url.isFileURL } }
         guard let location = RemoteLocation.parse(first.url),
               CloudAccounts.shared.connections.contains(where: { $0.id == location.connectionID && $0.provider == .s3 }) else { return false }
@@ -59,7 +84,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         return canTransfer(urls, to: directory, move: isCut(urls))
     }
     func canTransfer(_ urls: [URL], to directory: URL, move: Bool) -> Bool {
-        guard !shuttingDown, !isBusy, !urls.isEmpty else { return false }
+        guard !shuttingDown, !urls.isEmpty else { return false }
         if move {
             if directory.isFileURL { return urls.allSatisfy(\.isFileURL) }
             guard let target = RemoteLocation.parse(directory),
@@ -104,35 +129,35 @@ final class FileCommands: NSObject, NSWindowDelegate {
             }
             return
         }
-        guard !isBusy, canPaste(into: directory) else { return }
+        guard canPaste(into: directory) else { return }
         let urls = pasteURLs
         guard !urls.isEmpty else { return }
         let moving = move || isCut(urls)
         transfer(urls, to: directory, move: moving, consumesClipboard: true)
     }
-    func transfer(_ urls: [URL], to directory: URL, move: Bool, consumesClipboard: Bool = false) {
-        guard canTransfer(urls, to: directory, move: move) else { return }
+    /// Starts the transfer; false when it cannot be made from here.
+    @discardableResult
+    func transfer(_ urls: [URL], to directory: URL, move: Bool, consumesClipboard: Bool = false) -> Bool {
+        guard canTransfer(urls, to: directory, move: move) else { return false }
         let clipboardCount = pasteboard.changeCount
         if directory.isFileURL && urls.allSatisfy(\.isFileURL) {
-            let control = LocalTransferControl()
-            localControl = control
-            run(move ? "operation.move" : "command.paste_files") {
+            return run(move ? "operation.move" : "command.paste_files", control: LocalTransferControl()) { job in
                 do {
-                    let result = try await AppAutomation.files.transferLocal(urls, to: directory, move: move,
-                        resolveConflict: { conflict in await self.resolveConflict(conflict) },
-                        progress: { progress in Task { @MainActor in self.updateProgress(progress) } }, control: control)
+                    let result = try await Self.files.transferLocal(urls, to: directory, move: move,
+                        resolveConflict: { conflict in await self.resolveConflict(conflict, job: job) },
+                        progress: { progress in Task { @MainActor in self.updateProgress(progress, job: job) } }, control: job.control!)
                     if consumesClipboard { await self.finishMovedClipboard(urls, move: move, changeCount: clipboardCount) }
                     return result
                 } catch {
                     if consumesClipboard { await self.finishMovedClipboard(urls, move: move, changeCount: clipboardCount) }
                     throw error
                 }
-            }
+            } != nil
         } else if move {
             let affectedDirectories = Set((urls.map(\.explorerParent) + [directory]).map(\.explorerIdentity))
-            run("operation.move", refreshing: affectedDirectories) {
+            return run("operation.move", refreshing: affectedDirectories) { _ in
                 do {
-                    let moved = try await AppAutomation.files.moveS3Files(urls, to: directory)
+                    let moved = try await Self.files.moveS3Files(urls, to: directory)
                     if consumesClipboard { await self.finishMovedClipboard(urls, move: true, changeCount: clipboardCount, remaining: []) }
                     return moved
                 } catch let partial as S3MoveBatchFailure {
@@ -142,15 +167,15 @@ final class FileCommands: NSObject, NSWindowDelegate {
                     }
                     throw partial
                 }
-            }
+            } != nil
         } else {
-            run("cloud.transfer.title") {
-                return try await AppAutomation.files.copy(urls, to: directory, resolveConflict: { conflict in
-                    await self.resolveConflict(conflict)
+            return run("cloud.transfer.title") { job in
+                return try await Self.files.copy(urls, to: directory, resolveConflict: { conflict in
+                    await self.resolveConflict(conflict, job: job)
                 }, progress: { progress in
-                    Task { @MainActor in self.updateProgress(progress) }
+                    Task { @MainActor in self.updateProgress(progress, job: job) }
                 })
-            }
+            } != nil
         }
     }
     private func finishMovedClipboard(_ sources: [URL], move: Bool, changeCount: Int, remaining unconfirmedSources: [URL]? = nil) async {
@@ -180,13 +205,13 @@ final class FileCommands: NSObject, NSWindowDelegate {
         case nil: L10n.text("command.undo_files")
         }
     }
+    /// Takes back the operation that finished last. It waits for none: the others must be over.
     func undo() {
         guard !shuttingDown, !isBusy, undoKind != nil else { return }
-        let control = LocalTransferControl(); localControl = control
-        run("command.undo_files", refreshingResultParents: true) {
-            try await AppAutomation.files.undoLocal(resolveTrashConflict: { await self.resolveConflict($0, restoring: true) }, progress: { progress in
-                Task { @MainActor in self.updateProgress(progress) }
-            }, control: control)
+        run("command.undo_files", refreshingResultParents: true, control: LocalTransferControl()) { job in
+            try await Self.files.undoLocal(resolveTrashConflict: { await self.resolveConflict($0, restoring: true, job: job) }, progress: { progress in
+                Task { @MainActor in self.updateProgress(progress, job: job) }
+            }, control: job.control!)
         }
     }
     func resumeAfterCancelledQuit() { shuttingDown = false }
@@ -197,25 +222,26 @@ final class FileCommands: NSObject, NSWindowDelegate {
         copyGeneration += 1
         pendingPaste?.cancel(); pendingPaste = nil
         clipboardTask?.cancel(); clipboardTask = nil; clipboard.cancelPendingWrite()
-        localControl?.cancel(); task?.cancel()
-        dismissDecision()
+        for job in jobs { job.control?.cancel(); job.task?.cancel(); dismissDecision(of: job) }
+        for turn in questionTurns { turn.resume() }
+        questionTurns.removeAll()
         if let window = owner?.window, let sheet = window.attachedSheet {
             window.endSheet(sheet, returnCode: .cancel)
             sheet.orderOut(nil)
         }
-        hidePanel(); panel = nil
+        hidePanel(); operationsPanel = nil
     }
     func openRemote(_ entry: FileEntry) {
         guard !shuttingDown, let location = RemoteLocation.parse(entry.url), !entry.isDirectory,
               !entry.name.isEmpty, entry.name != ".", entry.name != "..", !entry.name.contains("/"), !entry.name.utf8.contains(0) else { return }
-        run("cloud.open_copy") {
+        run("cloud.open_copy") { job in
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MyExplorer-Open-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let destination = directory.appendingPathComponent(entry.name)
             do {
                 let client = try await CloudAccounts.shared.client(id: location.connectionID)
                 _ = try await client.download(key: location.key, to: destination, progress: { progress in
-                    Task { @MainActor in self.updateBytes(progress, name: entry.name) }
+                    Task { @MainActor in self.updateBytes(progress, name: entry.name, job: job) }
                 })
                 try Task.checkCancellation()
                 await MainActor.run { if !self.shuttingDown { _ = NSWorkspace.shared.open(destination) } }
@@ -227,32 +253,32 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
     }
     func rename(_ entry: FileEntry) {
-        guard !shuttingDown, entry.url.isFileURL, !isBusy else { return }
+        guard !shuttingDown, entry.url.isFileURL else { return }
         askName(title: "command.rename", initial: entry.name) { name in
             self.rename(entry, to: name)
         }
     }
     func rename(_ entry: FileEntry, to name: String) {
-        guard !shuttingDown, !isBusy else { return }
+        guard !shuttingDown else { return }
         // The new name shows at once, before the file system answers; a rename that fails puts
         // the old one back.
         let shown = owner?.showRename(of: entry, as: name) == true
-        run("command.rename") {
+        run("command.rename") { job in
             do {
-                let url = try await AppAutomation.files.rename(entry.url, to: name)
+                let url = try await Self.files.rename(entry.url, to: name)
                 await MainActor.run {
-                    if !shown { self.owner?.itemRenamed(entry, to: url.lastPathComponent) }
-                    else if url.lastPathComponent != name { self.owner?.itemRenamed(entry.renamed(to: name), to: url.lastPathComponent) }
+                    if !shown { job.owner?.itemRenamed(entry, to: url.lastPathComponent) }
+                    else if url.lastPathComponent != name { job.owner?.itemRenamed(entry.renamed(to: name), to: url.lastPathComponent) }
                 }
                 return [url]
             } catch {
-                if shown { await MainActor.run { self.owner?.itemRenamed(entry.renamed(to: name), to: entry.name) } }
+                if shown { await MainActor.run { job.owner?.itemRenamed(entry.renamed(to: name), to: entry.name) } }
                 throw error
             }
         }
     }
     func canCreateFolder(in directory: URL) -> Bool {
-        guard !shuttingDown, !isBusy else { return false }
+        guard !shuttingDown else { return false }
         if directory.isFileURL { return true }
         guard let location = RemoteLocation.parse(directory) else { return false }
         return CloudAccounts.shared.connections.contains { $0.id == location.connectionID && $0.provider == .s3 }
@@ -260,26 +286,79 @@ final class FileCommands: NSObject, NSWindowDelegate {
 
     func newFolder(in directory: URL) {
         guard canCreateFolder(in: directory) else { return }
+        // On this Mac, as in Windows: the folder is made at once with the first free default name
+        // ("New folder", "New folder (2)", ...), and the window selects it with its name open for
+        // editing. A cloud folder cannot be renamed afterwards, so its name is asked first.
+        guard !directory.isFileURL else {
+            let base = L10n.text("folder.default")
+            run("command.new_folder") { job in
+                let url = try await Self.makeFolder(in: directory, base: base)
+                await MainActor.run { job.owner?.folderCreated(url) }
+                return [url]
+            }
+            return
+        }
         askName(title: "command.new_folder", initial: L10n.text("folder.default")) { name in
-            self.run("command.new_folder") { [try await AppAutomation.files.newFolder(in: directory, name: name)] }
+            self.run("command.new_folder") { _ in [try await Self.files.newFolder(in: directory, name: name)] }
+        }
+    }
+
+    /// Escape while naming the folder New Folder made cancels the creation: the folder goes away
+    /// while it is still empty, and otherwise stays as it is, without an error.
+    func discardNewFolder(_ url: URL) {
+        guard !shuttingDown, url.isFileURL else { return }
+        run("command.new_folder", refreshing: [url.explorerParent.explorerIdentity]) { _ in
+            try await Self.files.removeNewFolder(url)
+            return []
+        }
+    }
+
+    /// Makes `base`, or `base (2)`, `base (3)`... when the name is taken.
+    private nonisolated static func makeFolder(in directory: URL, base: String) async throws -> URL {
+        var suffix = 1
+        while true {
+            do { return try await files.newFolder(in: directory, name: suffix == 1 ? base : "\(base) (\(suffix))") }
+            catch let failure as FileMutationFailure where failure.reason == .conflict && suffix < 10_000 { suffix += 1 }
         }
     }
     func trash(_ entries: [FileEntry]) {
         guard !shuttingDown, !entries.isEmpty else { return }
-        run("command.delete") {
+        run("command.delete") { job in
             let plan = try await AppAutomation.deletion.plan(sources: entries.map(\.url), recursive: true, entryLimit: Self.deletionLimit)
             let throttle = ProgressThrottle(interval: 0.05)
-            guard await self.confirmDeletion(count: plan.itemCount) else { await AppAutomation.deletion.discard(planID: plan.id); throw CancellationError() }
-            _ = try await AppAutomation.files.executeDeletion(planID: plan.id, using: AppAutomation.deletion, recordUndo: true,
-                // At most 20 updates a second: smooth to watch, while one hop to the main thread per
-                // item would slow a large deletion.
-                progress: { completed, total in
-                    guard throttle.due(final: completed == total) else { return }
-                    await MainActor.run { self.updateCount(completed, of: total) }
-                },
-                authorizationCheck: { _ in !Task.isCancelled })
+            guard await self.confirmDeletion(count: plan.itemCount, job: job) else { await AppAutomation.deletion.discard(planID: plan.id); throw CancellationError() }
+            do {
+                _ = try await Self.files.executeDeletion(planID: plan.id, using: AppAutomation.deletion, recordUndo: true,
+                    // At most 20 updates a second: smooth to watch, while one hop to the main thread per
+                    // item would slow a large deletion.
+                    progress: { completed, total in
+                        guard throttle.due(final: completed == total) else { return }
+                        await MainActor.run { self.updateCount(completed, of: total, job: job) }
+                    },
+                    authorizationCheck: { _ in !Task.isCancelled })
+            } catch let failure as StorageDeletionFailure where failure.reason == .permissionDenied {
+                #if APP_STORE
+                throw failure
+                #else
+                // As the Finder: what this user may not move goes after the administrator's password.
+                let remaining = entries.map(\.url).filter { $0.isFileURL && (try? $0.checkResourceIsReachable()) == true }
+                let outcome = await MainActor.run { AdministratorTrash.move(remaining) }
+                switch outcome {
+                case .moved(let moved):
+                    let gone = Set(entries.filter { !remaining.contains($0.url) || moved.contains($0.url) }.map(\.id))
+                    await MainActor.run { job.owner?.itemsRemoved(gone) }
+                    if moved.count < remaining.count { throw StorageDeletionFailure(.permissionDenied, completed: moved) }
+                    return []
+                case .cancelled:
+                    let gone = Set(entries.filter { !remaining.contains($0.url) }.map(\.id))
+                    await MainActor.run { job.owner?.itemsRemoved(gone) }
+                    throw CancellationError()
+                case .failed: throw failure
+                }
+                #endif
+            }
             let gone = Set(entries.map(\.id))
-            await MainActor.run { self.owner?.itemsRemoved(gone) }
+            await MainActor.run { job.owner?.itemsRemoved(gone) }
             return []
         }
     }
@@ -290,12 +369,12 @@ final class FileCommands: NSObject, NSWindowDelegate {
         guard !shuttingDown, !entries.isEmpty, directory.isFileURL, entries.allSatisfy({ $0.url.isFileURL }) else { return }
         let base = entries.count == 1 ? entries[0].name : L10n.text("archive.default")
         let destination = availableURL(name: base, ext: "zip", in: directory)
-        run("command.compress") { [try await AppAutomation.files.compress(entries.map(\.url), to: destination)] }
+        run("command.compress") { _ in [try await Self.files.compress(entries.map(\.url), to: destination)] }
     }
     func extract(_ entry: FileEntry, in directory: URL) {
         guard !shuttingDown, entry.url.isFileURL, directory.isFileURL else { return }
         let destination = availableURL(name: entry.url.deletingPathExtension().lastPathComponent, ext: nil, in: directory)
-        run("command.extract") { [try await AppAutomation.files.extract(entry.url, to: destination)] }
+        run("command.extract") { _ in [try await Self.files.extract(entry.url, to: destination)] }
     }
     private func availableURL(name: String, ext: String?, in directory: URL) -> URL {
         var candidate = directory.appendingPathComponent(name + (ext.map { ".\($0)" } ?? ""))
@@ -321,6 +400,84 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
         alert.window.makeFirstResponder(field)
         field.selectText(nil)
+    }
+    /// Several items, as in Windows: how many, their kind when they share one, the size of them all
+    /// (what is in the folders included, added up away from the main thread) and what they hold.
+    func properties(_ entries: [FileEntry]) {
+        guard entries.count > 1 else { if let entry = entries.first { properties(entry) }; return }
+        guard !shuttingDown, let window = owner?.window else { return }
+        let language = L10n.current
+        let alert = NSAlert()
+        alert.messageText = language.text("status.items.\(language.pluralCategory(entries.count))", language.number(entries.count))
+        alert.icon = NSImage(named: NSImage.multipleDocumentsName)
+        let kinds = Set(entries.map { language.fileKind($0) })
+        let parents = Set(entries.map { $0.url.explorerParent.explorerIdentity })
+        let location = parents.count == 1 ? CloudAccounts.shared.address(for: entries[0].url.explorerParent) : nil
+        let local = entries.filter { $0.url.isFileURL && !$0.isSymbolicLink }
+        var size = language.text("properties.calculating"), contents = size
+        let text = NSTextView()
+        func render() {
+            let details = [
+                (L10n.text("column.kind"), kinds.count == 1 ? kinds.first! : L10n.text("properties.multiple_kinds")),
+                (L10n.text("column.size"), size),
+                (L10n.text("properties.contents"), contents)
+            ] + (location.map { [(L10n.text("properties.path"), $0)] } ?? [])
+            text.string = details.map { $0.0 + "\n" + $0.1 }.joined(separator: "\n\n")
+        }
+        text.isEditable = false
+        text.drawsBackground = false
+        text.font = .systemFont(ofSize: NSFont.systemFontSize)
+        render()
+        text.setAccessibilityLabel(L10n.text("command.properties"))
+        // What the listing already knows (cloud items, links) counts as it is; local folders are walked.
+        let known = entries.filter { !local.contains($0) }
+        let knownTotal = known.reduce(DirectorySize.Total(bytes: 0, files: 0, folders: 0)) { total, entry in
+            var total = total
+            if entry.isDirectory && !entry.isSymbolicLink { total.folders += 1 } else { total.files += 1; total.bytes += entry.size ?? 0 }
+            return total
+        }
+        let items = local.map { ($0.url, $0.isDirectory, $0.size) }
+        let work = Task.detached(priority: .utility) { () -> DirectorySize.Total? in
+            var total = knownTotal
+            for (url, isDirectory, listed) in items {
+                if Task.isCancelled { return nil }
+                guard isDirectory else {
+                    total.files += 1
+                    total.bytes += listed ?? Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                    continue
+                }
+                guard let inside = DirectorySize.total(of: url, isCancelled: { Task.isCancelled }) else { return nil }
+                // A package (an app, say) counts as one file, as inside a folder.
+                if (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true { total.files += 1 }
+                else { total.folders += 1 + inside.folders; total.files += inside.files }
+                total.bytes += inside.bytes
+            }
+            return total
+        }
+        Task { [weak text] in
+            let total = await work.value
+            guard !work.isCancelled, text != nil else { return }
+            size = total.map { language.bytes($0.bytes) } ?? "—"
+            contents = total.map { total in
+                language.text("properties.contents_format",
+                    language.text("properties.files.\(language.pluralCategory(total.files))", language.number(total.files)),
+                    language.text("properties.folders.\(language.pluralCategory(total.folders))", language.number(total.folders)))
+            } ?? "—"
+            render()
+        }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 210))
+        scroll.hasVerticalScroller = true
+        text.frame.size.width = scroll.contentSize.width
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: L10n.text("dialog.confirm"))
+        let escape = alert.closingOnEscape(over: window)
+        alert.beginSheetModal(for: window) { _ in
+            escape.stop()
+            work.cancel()
+        }
     }
     func properties(_ entry: FileEntry) {
         guard !shuttingDown, let window = owner?.window else { return }
@@ -422,220 +579,223 @@ final class FileCommands: NSObject, NSWindowDelegate {
                 }
         }
     }
+    /// Compatibility for callers that need no handle on their operation.
+    @discardableResult
     func run(_ title: String, refreshing directories: Set<String> = [], refreshingResultParents: Bool = false,
-             operation: @escaping @Sendable () async throws -> [URL]) {
-        guard !shuttingDown, !isBusy else { return }
-        let tabID = owner?.workspace.activeID
-        activeOperationID = UUID()
-        showProgress(title)
+             operation: @escaping @Sendable () async throws -> [URL]) -> FileJob? {
+        run(title, refreshing: directories, refreshingResultParents: refreshingResultParents) { _ in try await operation() }
+    }
+    /// Starts an operation of its own, beside any under way: it reports to the window it came
+    /// from and has its row in the operations window.
+    @discardableResult
+    func run(_ title: String, refreshing directories: Set<String> = [], refreshingResultParents: Bool = false,
+             control: LocalTransferControl? = nil, operation: @escaping @Sendable (FileJob) async throws -> [URL]) -> FileJob? {
+        guard !shuttingDown else { return nil }
+        let job = FileJob(titleKey: title, owner: owner, control: control)
+        job.row.onCancel = { [weak self, weak job] in if let job { self?.cancel(job) } }
+        job.row.onPause = { [weak self, weak job] in if let job { self?.togglePause(job) } }
+        jobs.append(job)
+        showProgress(job)
         func refresh(_ urls: [URL]) {
             guard !shuttingDown else { return }
             let hasRemoteResults = refreshingResultParents && urls.contains { !$0.isFileURL }
             let resultParents = hasRemoteResults ? urls.map { $0.explorerParent.explorerIdentity } : []
-            owner?.operationFinished(urls: urls, tabID: tabID, refreshing: directories.union(resultParents))
+            job.owner?.operationFinished(urls: urls, tabID: job.tabID, refreshing: directories.union(resultParents))
+            // The other windows: folders this Mac watches update by themselves; cloud folders are read again.
+            let changed = directories.union(resultParents)
+            for case let browser as ExplorerWindowController in NSApp.windows.map(\.windowController)
+                where browser !== job.owner && browser.window?.isVisible == true {
+                browser.foldersChanged(changed)
+            }
         }
-        task = Task {
+        job.task = Task {
             do {
-                refresh(try await operation())
+                refresh(try await operation(job))
             } catch {
                 let restored = refreshingResultParents ? (error as? LocalTransferFailure)?.completed : nil
                 refresh(restored ?? (error as? S3MoveBatchFailure)?.completed ?? [])
-                self.hidePanel()
                 if self.shuttingDown { self.recordInterruption(error, operation: title) }
                 else if let failure = error as? LocalTransferFailure {
                     if !failure.recoveryLocations.isEmpty {
-                        self.presentError(key: "operation.recovery", details: failure.recoveryLocations.map(\.path).joined(separator: "\n"))
-                    } else if !failure.completed.isEmpty { self.presentError(key: "operation.partial") }
+                        self.presentError(job: job, key: "operation.recovery", details: failure.recoveryLocations.map(\.path).joined(separator: "\n"))
+                    } else if !failure.completed.isEmpty { self.presentError(job: job, key: "operation.partial") }
                     else {
                         switch failure.reason {
-                        case .changed: self.presentError(key: "undo.changed")
-                        case .trashUnavailable: self.presentError(key: "undo.trash_unavailable")
-                        case .copyVerificationFailed: self.presentError(key: "operation.copy_verification_failed")
-                        case .conflict: self.presentError(key: "error.conflict")
-                        case .recursive: self.presentError(key: "error.recursive")
+                        case .changed: self.presentError(job: job, key: "undo.changed")
+                        case .trashUnavailable: self.presentError(job: job, key: "undo.trash_unavailable")
+                        case .copyVerificationFailed: self.presentError(job: job, key: "operation.copy_verification_failed")
+                        case .conflict: self.presentError(job: job, key: "error.conflict")
+                        case .recursive: self.presentError(job: job, key: "error.recursive")
                         case .cancelled: break
-                        default: self.presentError(key: "error.operation")
+                        default: self.presentError(job: job, key: "error.operation")
                         }
                     }
                 } else if let failure = error as? ArchiveFailure {
-                    if failure.reason != .cancelled { self.presentError(key: "archive.error.\(failure.reason.rawValue)") }
+                    if failure.reason != .cancelled { self.presentError(job: job, key: "archive.error.\(failure.reason.rawValue)") }
                 } else if let failure = error as? FileMutationFailure {
-                    if failure.completed > 0 { self.presentError(key: "operation.partial") }
+                    if failure.completed > 0 { self.presentError(job: job, key: "operation.partial") }
                     else {
                         switch failure.reason {
-                        case .conflict: self.presentError(key: "error.conflict")
-                        case .invalidName: self.presentError(key: "error.invalid_name")
-                        case .recursive: self.presentError(key: "error.recursive")
-                        case .io: self.presentError(key: "error.operation")
+                        case .conflict: self.presentError(job: job, key: "error.conflict")
+                        case .invalidName: self.presentError(job: job, key: "error.invalid_name")
+                        case .recursive: self.presentError(job: job, key: "error.recursive")
+                        case .io: self.presentError(job: job, key: "error.operation")
                         case .cancelled: break
                         }
                     }
                 } else if let failure = error as? StorageDeletionFailure {
-                    if !failure.completed.isEmpty || !failure.indeterminate.isEmpty { self.presentError(key: "deletion.partial") }
-                    else if failure.reason == .changed { self.presentError(key: "deletion.changed") }
-                    else if failure.reason == .limitExceeded { self.presentError(message: L10n.format("deletion.limitExceeded", L10n.current.number(Self.deletionLimit))) }
-                    else if failure.reason != .cancelled, let reason = failure.cloudReason { self.presentError(key: "cloud.error.\(reason.rawValue)") }
-                    else if failure.reason != .cancelled { self.presentError(key: "error.operation") }
+                    if !failure.completed.isEmpty || !failure.indeterminate.isEmpty { self.presentError(job: job, key: "deletion.partial") }
+                    else if failure.reason == .changed { self.presentError(job: job, key: "deletion.changed") }
+                    else if failure.reason == .permissionDenied { self.presentError(job: job, key: "deletion.permission_denied") }
+                    else if failure.reason == .limitExceeded { self.presentError(job: job, message: L10n.format("deletion.limitExceeded", L10n.current.number(Self.deletionLimit))) }
+                    else if failure.reason != .cancelled, let reason = failure.cloudReason { self.presentError(job: job, key: "cloud.error.\(reason.rawValue)") }
+                    else if failure.reason != .cancelled { self.presentError(job: job, key: "error.operation") }
                 } else if let failure = error as? SharedFileFailure {
-                    if !failure.completed.isEmpty { self.presentError(key: "operation.partial") }
-                    else if failure.reason != .cancelled { self.presentError(key: failure.reason == .conflict ? "error.conflict" : "error.operation") }
+                    if !failure.completed.isEmpty { self.presentError(job: job, key: "operation.partial") }
+                    else if failure.reason != .cancelled { self.presentError(job: job, key: failure.reason == .conflict ? "error.conflict" : "error.operation") }
                 } else if let batch = error as? S3MoveBatchFailure {
-                    self.presentError(key: "operation.partial", details: self.s3MoveDetails(for: batch.cause))
+                    self.presentError(job: job, key: "operation.partial", details: self.s3MoveDetails(for: batch.cause))
                 } else if let failure = error as? S3MoveFailure {
-                    self.presentError(key: self.s3MoveMessage(failure), details: failure.sourceKey + " → " + failure.destinationKey)
+                    self.presentError(job: job, key: self.s3MoveMessage(failure), details: failure.sourceKey + " → " + failure.destinationKey)
                 } else if let failure = error as? StorageTransferFailure {
-                    if failure.reason == .cancelled { self.presentError(key: "cloud.cancel_notice") }
-                    else if failure.completedCount > 0 { self.presentError(key: "operation.partial") }
-                    else if let reason = failure.cloudReason { self.presentError(key: "cloud.error.\(reason.rawValue)") }
-                    else { self.presentError(key: failure.reason == .limitExceeded ? "storage.error.limitExceeded" : failure.reason == .conflictChanged ? "error.conflict" : "error.operation") }
+                    if failure.reason == .cancelled { self.presentError(job: job, key: "cloud.cancel_notice") }
+                    else if failure.completedCount > 0 { self.presentError(job: job, key: "operation.partial") }
+                    else if let reason = failure.cloudReason { self.presentError(job: job, key: "cloud.error.\(reason.rawValue)") }
+                    else { self.presentError(job: job, key: failure.reason == .limitExceeded ? "storage.error.limitExceeded" : failure.reason == .conflictChanged ? "error.conflict" : "error.operation") }
                 } else if let failure = error as? CloudFailure {
-                    if failure.reason != .cancelled { self.presentError(key: "cloud.error.\(failure.reason.rawValue)") }
-                } else if !(error is CancellationError) { self.presentError(key: "error.operation") }
+                    if failure.reason != .cancelled { self.presentError(job: job, key: "cloud.error.\(failure.reason.rawValue)") }
+                } else if !(error is CancellationError) { self.presentError(job: job, key: "error.operation") }
             }
-            self.hidePanel(); self.panel = nil
+            // Undo follows the operation that finished last, whichever it was.
             if self.shuttingDown { self.undoKind = nil }
-            else { self.undoKind = await AppAutomation.files.localUndoKind() }
-            self.localControl = nil; self.pauseButton = nil
-            self.task = nil; self.activeOperationID = nil
-            let idle = self.onIdle; self.onIdle = nil; idle?()
+            else { self.undoKind = await Self.files.localUndoKind() }
+            self.finish(job)
         }
+        return job
+    }
+
+    private func finish(_ job: FileJob) {
+        job.reveal?.cancel(); job.reveal = nil
+        operationsPanel?.remove(job.row)
+        jobs.removeAll { $0 === job }
+        if jobs.isEmpty { hidePanel(); operationsPanel = nil }
+        job.owner?.commandsBecameIdle()
+        if jobs.isEmpty { let idle = onIdle; onIdle = nil; idle?() }
     }
     func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
         DialogPlacement.sheetAnchor(sheet, in: window)
     }
 
-    private func revealPanel() {
-        panelReveal?.cancel(); panelReveal = nil
-        guard !shuttingDown, let panel, !panel.isVisible else { return }
+    private func revealPanel(for job: FileJob) {
+        job.reveal?.cancel(); job.reveal = nil
+        guard !shuttingDown, jobs.contains(where: { $0 === job }) else { return }
+        let panel = operationsPanel ?? FileOperationsPanel(delegate: self)
+        operationsPanel = panel
+        panel.add(job.row)
+        guard !panel.window.isVisible else { return }
         // Attached to the window it works for: always in front of it, moving with it, and still
         // in view while another application is active, without floating over other applications.
-        if let parent = owner?.window, parent.isVisible, panel.parent == nil { parent.addChildWindow(panel, ordered: .above) }
-        panel.makeKeyAndOrderFront(nil)
+        if let parent = job.owner?.window, parent.isVisible, panel.window.parent == nil { parent.addChildWindow(panel.window, ordered: .above) }
+        panel.window.makeKeyAndOrderFront(nil)
     }
     private func hidePanel() {
-        panelReveal?.cancel(); panelReveal = nil
-        if let panel { panel.parent?.removeChildWindow(panel) }
-        panel?.close()
+        guard let panel = operationsPanel?.window else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.close()
     }
-    private func showProgress(_ title: String) {
-        operationKey = title
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 540, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
-        let label = NSTextField(labelWithString: L10n.text(title))
-        label.font = ExplorerStyle.font(.menus)
-        label.frame = NSRect(x: 24, y: 150, width: 490, height: 30)
-        let detail = NSTextField(labelWithString: "")
-        detail.frame = NSRect(x: 24, y: 115, width: 490, height: 28)
-        detail.lineBreakMode = .byTruncatingMiddle
-        let spinner = NSProgressIndicator(frame: NSRect(x: 24, y: 88, width: 490, height: 16))
-        spinner.style = .bar; spinner.isIndeterminate = true; spinner.startAnimation(nil)
-        let cancel = NSButton(title: L10n.text("dialog.cancel"), target: self, action: #selector(cancel))
-        cancel.frame = NSRect(x: 390, y: 30, width: 126, height: 34); cancel.bezelStyle = .rounded
-        panel.contentView?.addSubview(label); panel.contentView?.addSubview(detail); panel.contentView?.addSubview(spinner); panel.contentView?.addSubview(cancel)
-        if localControl != nil {
-            let pause = NSButton(title: L10n.text("operation.pause"), target: self, action: #selector(togglePause))
-            pause.frame = NSRect(x: 250, y: 30, width: 126, height: 34); pause.bezelStyle = .rounded
-            panel.contentView?.addSubview(pause); pauseButton = pause
-        }
-        panel.title = L10n.text("operation.title")
-        // A long operation stays in view when the person switches to another application.
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.delegate = self
-        DialogPlacement.center(panel)
-        self.panel = panel; self.label = label; self.cancelButton = cancel
-        // Most operations end at once: a panel shown and closed within the same instant is only
-        // a flash over the window. It appears when the operation lasts, or has something to ask.
-        panelReveal?.cancel()
-        panelReveal = Task { [weak self] in
+    private func showProgress(_ job: FileJob) {
+        // Most operations end at once: a row shown and closed within the same instant is only a
+        // flash over the window. It appears when the operation lasts, or has something to ask.
+        job.reveal = Task { [weak self, weak job] in
             try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, let self else { return }
-            self.revealPanel()
-        }
-        self.progressLabel = detail; self.progressBar = spinner; lastProgressUpdate = .distantPast
-    }
-    private func updateBytes(_ progress: CloudTransferProgress, name: String) {
-        guard !shuttingDown, isBusy, operationKey != "operation.cancelling", Date().timeIntervalSince(lastProgressUpdate) >= 0.05 || progress.completedBytes == progress.totalBytes else { return }
-        lastProgressUpdate = Date()
-        progressLabel?.stringValue = L10n.format("cloud.transfer.item", name, L10n.current.bytes(progress.completedBytes))
-        if let total = progress.totalBytes, total > 0 {
-            progressBar?.stopAnimation(nil); progressBar?.isIndeterminate = false
-            progressBar?.minValue = 0; progressBar?.maxValue = Double(total); progressBar?.doubleValue = Double(progress.completedBytes)
+            guard !Task.isCancelled, let self, let job else { return }
+            self.revealPanel(for: job)
         }
     }
-    private func updateProgress(_ progress: StorageTransferProgress) {
-        updateBytes(CloudTransferProgress(completedBytes: progress.bytesCompleted, totalBytes: progress.totalBytes), name: progress.currentSource?.lastPathComponent ?? "")
-        guard !shuttingDown, operationKey != "operation.cancelling" else { return }
-        label?.stringValue = L10n.text(operationKey) + " · " + L10n.format("cloud.transfer.items", L10n.current.number(progress.completedItems), L10n.current.number(progress.totalItems))
+    private func due(_ job: FileJob, final: Bool) -> Bool {
+        guard !shuttingDown, !job.cancelling, jobs.contains(where: { $0 === job }),
+              final || Date().timeIntervalSince(job.lastUpdate) >= 0.05 else { return false }
+        job.lastUpdate = Date()
+        return true
+    }
+    private func updateBytes(_ progress: CloudTransferProgress, name: String, job: FileJob) {
+        guard due(job, final: progress.completedBytes == progress.totalBytes) else { return }
+        job.show(bytes: progress.completedBytes, of: progress.totalBytes, name: name)
+    }
+    private func updateProgress(_ progress: StorageTransferProgress, job: FileJob) {
+        guard due(job, final: progress.completedItems == progress.totalItems) else { return }
+        job.show(bytes: progress.bytesCompleted, of: progress.totalBytes, name: progress.currentSource?.lastPathComponent ?? "")
+        job.show(items: progress.completedItems, of: progress.totalItems)
     }
     /// Items done out of the total, for operations that count items rather than bytes.
-    private func updateCount(_ completed: Int, of total: Int) {
-        guard !shuttingDown, isBusy, operationKey != "operation.cancelling", total > 0,
-              Date().timeIntervalSince(lastProgressUpdate) >= 0.05 || completed == total else { return }
-        lastProgressUpdate = Date()
-        progressBar?.stopAnimation(nil); progressBar?.isIndeterminate = false
-        progressBar?.minValue = 0; progressBar?.maxValue = Double(total); progressBar?.doubleValue = Double(completed)
-        label?.stringValue = L10n.text(operationKey) + " · " + L10n.format("cloud.transfer.items", L10n.current.number(completed), L10n.current.number(total))
+    private func updateCount(_ completed: Int, of total: Int, job: FileJob) {
+        guard total > 0, due(job, final: completed == total) else { return }
+        job.row.setProgress(Double(completed), of: Double(total))
+        job.show(items: completed, of: total)
     }
-    private func confirmDeletion(count: Int) async -> Bool {
-        guard !shuttingDown, !Task.isCancelled, let panel else { return false }
+
+    /// The questions of several operations come one at a time over the operations window.
+    private func questionTurn() async {
+        guard askingQuestion else { askingQuestion = true; return }
+        await withCheckedContinuation { questionTurns.append($0) }
+    }
+    private func endQuestionTurn() {
+        if questionTurns.isEmpty { askingQuestion = false } else { questionTurns.removeFirst().resume() }
+    }
+    /// Asks `alert` for `job` over the operations window; nil when the job stopped meanwhile.
+    private func ask(_ alert: NSAlert, job: FileJob) async -> NSApplication.ModalResponse? {
+        await questionTurn()
+        defer { endQuestionTurn() }
+        guard !shuttingDown, !Task.isCancelled, !job.cancelling else { return nil }
+        revealPanel(for: job)
+        guard let panel = operationsPanel?.window else { return nil }
+        // The question says which operation asks it when several are under way.
+        if jobs.count > 1 { alert.informativeText = L10n.text(job.titleKey) + "\n\n" + alert.informativeText }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<NSApplication.ModalResponse?, Never>) in
+                let decision = FileCommandDecision(continuation)
+                job.decision = (alert, { decision.resolve(nil) })
+                alert.beginSheetModal(for: panel) { response in
+                    if job.decision?.alert === alert { job.decision = nil }
+                    decision.resolve(self.shuttingDown ? nil : response)
+                }
+            }
+        } onCancel: { Task { @MainActor in self.dismissDecision(of: job) } }
+    }
+    private func confirmDeletion(count: Int, job: FileJob) async -> Bool {
+        guard !shuttingDown, !Task.isCancelled else { return false }
         guard ExplorerStyle.browserPreferences.confirmDeletion else { return true }
-        let operationID = activeOperationID
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard !shuttingDown, !Task.isCancelled else { continuation.resume(returning: false); return }
-                let decision = FileCommandDecision(continuation)
-                let alert = NSAlert(); alert.alertStyle = .warning
-                alert.messageText = L10n.text("deletion.confirm")
-                alert.informativeText = L10n.text("deletion.warning") + "\n" + L10n.format("deletion.count", L10n.current.number(count))
-                alert.addButton(withTitle: L10n.text("dialog.cancel"))
-                alert.addButton(withTitle: L10n.text("command.delete"))
-                conflictAlert = alert
-                cancelDecision = { decision.resolve(false) }
-                revealPanel()
-                alert.beginSheetModal(for: panel) { response in
-                    if self.conflictAlert === alert { self.conflictAlert = nil; self.cancelDecision = nil }
-                    decision.resolve(!self.shuttingDown && response == .alertSecondButtonReturn)
-                }
-            }
-        } onCancel: { Task { @MainActor in
-            if let operationID, self.activeOperationID == operationID { self.dismissDecision() }
-        } }
+        let alert = NSAlert(); alert.alertStyle = .warning
+        alert.messageText = L10n.text("deletion.confirm")
+        alert.informativeText = L10n.text("deletion.warning") + "\n" + L10n.format("deletion.count", L10n.current.number(count))
+        alert.addButton(withTitle: L10n.text("dialog.cancel"))
+        alert.addButton(withTitle: L10n.text("command.delete"))
+        return await ask(alert, job: job) == .alertSecondButtonReturn
     }
+    /// For an operation that has no row of its own (tests): the newest one under way asks.
     func resolveConflict(_ conflict: StorageConflict, restoring: Bool = false) async -> StorageConflictChoice {
-        guard !shuttingDown, !Task.isCancelled, let panel else { return .cancel }
-        let operationID = activeOperationID
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard !shuttingDown, !Task.isCancelled else { continuation.resume(returning: .cancel); return }
-                let decision = FileCommandDecision(continuation)
-                let alert = NSAlert()
-                alert.messageText = L10n.text("cloud.conflict.title")
-                alert.informativeText = L10n.format("cloud.conflict.message", CloudAccounts.shared.address(for: conflict.destination))
-                let keys = restoring ? ["cancel", "keep_both"] : [conflict.isDirectory ? "merge" : "replace", "keep_both", "skip", "cancel"]
-                for key in keys { alert.addButton(withTitle: L10n.text("cloud.conflict.\(key)")) }
-                conflictAlert = alert
-                cancelDecision = { decision.resolve(.cancel) }
-                revealPanel()
-                alert.beginSheetModal(for: panel) { response in
-                    if self.conflictAlert === alert { self.conflictAlert = nil; self.cancelDecision = nil }
-                    let choices: [StorageConflictChoice] = restoring ? [.cancel, .keepBoth] : [.replace, .keepBoth, .skip, .cancel]
-                    let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                    decision.resolve(!self.shuttingDown && choices.indices.contains(index) ? choices[index] : .cancel)
-                }
-            }
-        } onCancel: { Task { @MainActor in
-            if let operationID, self.activeOperationID == operationID { self.dismissDecision() }
-        } }
+        guard let job = jobs.last else { return .cancel }
+        return await resolveConflict(conflict, restoring: restoring, job: job)
     }
-    private func dismissDecision() {
-        let cancel = cancelDecision; cancelDecision = nil
-        let alert = conflictAlert; conflictAlert = nil
+    func resolveConflict(_ conflict: StorageConflict, restoring: Bool = false, job: FileJob) async -> StorageConflictChoice {
+        guard !shuttingDown, !Task.isCancelled else { return .cancel }
+        let alert = NSAlert()
+        alert.messageText = L10n.text("cloud.conflict.title")
+        alert.informativeText = L10n.format("cloud.conflict.message", CloudAccounts.shared.address(for: conflict.destination))
+        let keys = restoring ? ["cancel", "keep_both"] : [conflict.isDirectory ? "merge" : "replace", "keep_both", "skip", "cancel"]
+        for key in keys { alert.addButton(withTitle: L10n.text("cloud.conflict.\(key)")) }
+        guard let response = await ask(alert, job: job) else { return .cancel }
+        let choices: [StorageConflictChoice] = restoring ? [.cancel, .keepBoth] : [.replace, .keepBoth, .skip, .cancel]
+        let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return choices.indices.contains(index) ? choices[index] : .cancel
+    }
+    private func dismissDecision(of job: FileJob) {
+        guard let decision = job.decision else { return }
+        job.decision = nil
         // Resume independently of AppKit's delayed sheet completion, and only once.
-        cancel?()
-        if let alert {
-            alert.window.sheetParent?.endSheet(alert.window, returnCode: .cancel)
-            alert.window.orderOut(nil)
-        }
+        decision.cancel()
+        decision.alert.window.sheetParent?.endSheet(decision.alert.window, returnCode: .cancel)
+        decision.alert.window.orderOut(nil)
     }
     private func s3MoveMessage(_ failure: S3MoveFailure) -> String {
         switch failure.reason {
@@ -676,35 +836,46 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
     }
     func relocalize() {
-        panel?.title = L10n.text("operation.title")
-        label?.stringValue = L10n.text(operationKey)
-        label?.font = ExplorerStyle.font(.menus)
-        cancelButton?.title = L10n.text("dialog.cancel")
-        pauseButton?.title = L10n.text(localControl?.isPaused == true ? "operation.resume" : "operation.pause")
+        operationsPanel?.relocalize()
+        for job in jobs { job.relocalize() }
     }
+    /// The Pause button of a row; without one, the newest operation that can pause.
     @objc func togglePause(_ sender: Any?) {
-        guard !shuttingDown, let control = localControl, isBusy else { return }
-        if control.isPaused { control.resume() } else { control.pause() }
-        pauseButton?.title = L10n.text(control.isPaused ? "operation.resume" : "operation.pause")
+        if let job = jobs.last(where: { $0.control != nil }) { togglePause(job) }
     }
+    func togglePause(_ job: FileJob) {
+        guard !shuttingDown, let control = job.control, !job.cancelling else { return }
+        if control.isPaused { control.resume() } else { control.pause() }
+        job.row.pause?.title = L10n.text(control.isPaused ? "operation.resume" : "operation.pause")
+    }
+    /// Stops every operation under way (quitting, ejecting); a row's Cancel stops only its own.
     @objc func cancel(_ sender: Any?) {
-        localControl?.cancel()
-        task?.cancel()
-        dismissDecision()
-        operationKey = "operation.cancelling"
-        label?.stringValue = L10n.text(operationKey)
-        cancelButton?.isEnabled = false
-        pauseButton?.isEnabled = false
+        for job in jobs { cancel(job) }
+    }
+    func cancel(_ job: FileJob) {
+        job.control?.cancel()
+        job.task?.cancel()
+        dismissDecision(of: job)
+        job.cancelling = true
+        job.show()
+        job.row.cancel.isEnabled = false
+        job.row.pause?.isEnabled = false
     }
     private func presentError(key: String, details: String? = nil) {
         presentError(message: L10n.text(key), details: details)
     }
-    private func presentError(message: String, details: String? = nil) {
+    private func presentError(job: FileJob, key: String, details: String? = nil) {
+        presentError(message: L10n.text(key), details: details, window: job.owner?.window)
+    }
+    private func presentError(job: FileJob, message: String, details: String? = nil) {
+        presentError(message: message, details: details, window: job.owner?.window)
+    }
+    private func presentError(message: String, details: String? = nil, window: NSWindow? = nil) {
         guard !shuttingDown, onIdle == nil else { return }
         let alert = NSAlert()
         alert.messageText = L10n.text("operation.title")
         alert.informativeText = message + (details.map { "\n\n" + $0 } ?? "")
-        if let window = owner?.window, window.isVisible { alert.beginSheetModal(for: window) }
+        if let window = window ?? owner?.window, window.isVisible { alert.beginSheetModal(for: window) }
         else if onIdle == nil { _ = DialogPlacement.runModal(alert.window) { alert.runModal() } }
     }
 }

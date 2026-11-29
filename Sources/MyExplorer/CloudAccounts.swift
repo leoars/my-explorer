@@ -236,9 +236,10 @@ struct ApplicationDirectoryReader: DirectoryReading {
         return try await AppAutomation.files.list(url, hidden: showHidden)
     }
 
-    /// The folders of the favorites or of the recent folders, in the tree's order: the favorites
-    /// as the person put them, the recent folders as the tree shows them. A favorite that is gone
-    /// stays, as in the tree; a recent folder that is gone is not one any more.
+    /// The folders of the favorites or of the recent folders, in the group's own order: the
+    /// favorites as the person put them, the recent folders newest first, kept stable while in use
+    /// (`FolderTreeController.recentsAsShown`). A favorite that is gone stays, faded; a recent
+    /// folder that is gone is not one any more.
     @MainActor
     private static func folders(of group: FolderShortcutGroup) -> (folders: [URL], missing: Set<String>) {
         let shortcuts = ExplorerStyle.folderShortcuts, presence = FolderPresence.shared

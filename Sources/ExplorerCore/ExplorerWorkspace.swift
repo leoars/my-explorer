@@ -8,6 +8,12 @@ public final class ExplorerTab: Identifiable {
     public var filterQuery = ""
     public var sortKey: EntrySortKey = .name
     public var sortAscending = true
+    /// The order of the favorites or the recent folders opened in the list: nil keeps the group's
+    /// own order (the favorites as the person put them, the recent folders newest first), until a
+    /// column sorts them. Kept apart from `sortKey`, so that sorting a group does not reorder the
+    /// folders, and the other way round.
+    public var groupSortKey: EntrySortKey?
+    public var groupSortAscending = true
     public private(set) var displayedPath: String?
     public private(set) var pendingInitialLoad: Bool
     public private(set) var restorationUnavailableURL: URL?

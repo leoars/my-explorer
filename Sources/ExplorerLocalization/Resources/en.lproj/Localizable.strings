@@ -9,6 +9,7 @@
 "menu.navigate" = "Navigate";
 "menu.language" = "Language";
 "language.system" = "System";
+"command.new_window" = "New window";
 "command.new_tab" = "New tab";
 "command.close_tab" = "Close tab";
 "command.cut_text" = "Cut text";
@@ -125,6 +126,7 @@
 "properties.folders.one" = "%@ folder";
 "properties.folders.other" = "%@ folders";
 "properties.contents_format" = "%@, %@";
+"properties.multiple_kinds" = "Multiple types";
 
 // Archive operation errors
 "archive.error.invalidSelection" = "Choose at least one local file or folder.";
@@ -218,6 +220,7 @@
 "deletion.count" = "%@ items in the plan";
 "deletion.partial" = "Deletion was interrupted. Some items may have been deleted. Refresh the listing to check.";
 "deletion.changed" = "The items have changed since the plan was prepared. Prepare the deletion again.";
+"deletion.permission_denied" = "You don’t have permission to move these items to the Trash.";
 "cloud.empty" = "No connections configured. Use View → Manage connections.";
 
 /* Local file preview pane */
@@ -602,6 +605,7 @@
 "view.mode.large_icons" = "Large icons";
 "view.mode.gallery" = "Gallery";
 "view.sort_by" = "Sort by";
+"view.sort.group_order" = "Default order";
 "view.sort.ascending" = "Ascending";
 "view.sort.descending" = "Descending";
 "command.new" = "New";

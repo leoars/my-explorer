@@ -73,7 +73,12 @@ public enum LocalTransferRecovery {
         func walk(_ directory: URL, _ depth: Int) throws {
             try Task.checkCancellation()
             guard depth <= 128 else { throw LocalTransferFailure(.limitExceeded) }
-            for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            let names: [String]
+            do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path) }
+            // A folder this user may not read cannot hold a journal of ours (they are made readable):
+            // it is checked by its path above, and goes along whole.
+            catch where SystemStorageTrash.isPermissionFailure(error) { return }
+            for name in names {
                 try Task.checkCancellation()
                 count += 1
                 guard count <= 100_000 else { throw LocalTransferFailure(.limitExceeded) }

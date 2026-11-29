@@ -6,9 +6,10 @@ import ExplorerClipboard
 @MainActor
 enum FileDrop {
     static func isInternal(_ info: any NSDraggingInfo) -> Bool {
-        let source = info.draggingSource as? NSView
-        guard let owner = FileCommands.shared.owner else { return false }
-        return source === owner.table || source === owner.tree.outline
+        // A drag from any window of this app, as from its list or its tree.
+        guard let source = info.draggingSource as? NSView,
+              let browser = source.window?.windowController as? ExplorerWindowController else { return false }
+        return source === browser.table || source === browser.tree.outline
     }
     static func readURLs(from info: any NSDraggingInfo) -> [URL] {
         FileClipboard.readURLs(from: info.draggingPasteboard, allowPrivateLocalReferences: isInternal(info))
@@ -20,7 +21,7 @@ enum FileDrop {
     }
     static func operation(for urls: [URL], to destination: URL, allowed: NSDragOperation,
                           modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> NSDragOperation {
-        guard !urls.isEmpty, !FileCommands.shared.isBusy else { return [] }
+        guard !urls.isEmpty else { return [] }
         let local = destination.isFileURL && urls.allSatisfy(\.isFileURL)
         if local {
             let target = destination.resolvingSymlinksInPath().standardizedFileURL.path

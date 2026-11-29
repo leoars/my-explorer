@@ -53,6 +53,11 @@ func letteringPath(_ text: String, size: CGFloat, baseline: CGPoint) -> CGPath {
     return path.copy(using: &center) ?? path
 }
 
+// How much taller than its first drawing the folder is, so the icon stands about as tall as the
+// pad, the calculator and the palette of the other apps of the suite. Everything below the top
+// edge grows; the corners and the lettering keep their shape.
+let stretch: CGFloat = 190
+
 func drawFace(_ context: CGContext) {
     // Rear shell and the familiar raised folder tab.
     let back = CGMutablePath()
@@ -63,38 +68,38 @@ func drawFace(_ context: CGContext) {
     back.addLine(to: CGPoint(x: 438, y: 326))
     back.addLine(to: CGPoint(x: 846, y: 326))
     back.addQuadCurve(to: CGPoint(x: 894, y: 374), control: CGPoint(x: 894, y: 326))
-    back.addLine(to: CGPoint(x: 894, y: 750))
-    back.addQuadCurve(to: CGPoint(x: 844, y: 800), control: CGPoint(x: 894, y: 800))
-    back.addLine(to: CGPoint(x: 180, y: 800))
-    back.addQuadCurve(to: CGPoint(x: 128, y: 748), control: CGPoint(x: 128, y: 800))
+    back.addLine(to: CGPoint(x: 894, y: 750 + stretch))
+    back.addQuadCurve(to: CGPoint(x: 844, y: 800 + stretch), control: CGPoint(x: 894, y: 800 + stretch))
+    back.addLine(to: CGPoint(x: 180, y: 800 + stretch))
+    back.addQuadCurve(to: CGPoint(x: 128, y: 748 + stretch), control: CGPoint(x: 128, y: 800 + stretch))
     back.closeSubpath()
-    fill(context, back, stops: [(0x4F8BF5, 1, 0), (0x1243B4, 1, 1)], from: CGPoint(x: 512, y: 260), to: CGPoint(x: 512, y: 800))
+    fill(context, back, stops: [(0x4F8BF5, 1, 0), (0x1243B4, 1, 1)], from: CGPoint(x: 512, y: 260), to: CGPoint(x: 512, y: 800 + stretch))
 
     // Cream document peeking out of the open folder.
-    let paper = CGPath(roundedRect: CGRect(x: 228, y: 308, width: 596, height: 408), cornerWidth: 24, cornerHeight: 24, transform: nil)
+    let paper = CGPath(roundedRect: CGRect(x: 228, y: 308, width: 596, height: 408 + stretch), cornerWidth: 24, cornerHeight: 24, transform: nil)
     context.saveGState()
     context.addPath(back); context.clip()
     shadow(context, x: 0, y: -6, blur: 18, color(0x06194D, alpha: 0.35))
     context.addPath(paper); context.setFillColor(color(0xE2D6BC)); context.fillPath()
     context.restoreGState()
-    fill(context, paper, stops: [(0xEADFC8, 1, 0), (0xD3C6AA, 1, 1)], from: CGPoint(x: 512, y: 308), to: CGPoint(x: 512, y: 716))
-    let sheet = CGPath(roundedRect: CGRect(x: 250, y: 337, width: 552, height: 354), cornerWidth: 14, cornerHeight: 14, transform: nil)
-    fill(context, sheet, stops: [(0xFFFAEE, 1, 0), (0xF4EBD6, 1, 1)], from: CGPoint(x: 512, y: 337), to: CGPoint(x: 512, y: 691))
+    fill(context, paper, stops: [(0xEADFC8, 1, 0), (0xD3C6AA, 1, 1)], from: CGPoint(x: 512, y: 308), to: CGPoint(x: 512, y: 716 + stretch))
+    let sheet = CGPath(roundedRect: CGRect(x: 250, y: 337, width: 552, height: 354 + stretch), cornerWidth: 14, cornerHeight: 14, transform: nil)
+    fill(context, sheet, stops: [(0xFFFAEE, 1, 0), (0xF4EBD6, 1, 1)], from: CGPoint(x: 512, y: 337), to: CGPoint(x: 512, y: 691 + stretch))
 
     // Front pocket: broad silhouette stays readable at 16 px and carries the suite lettering.
     let front = CGMutablePath()
     front.move(to: CGPoint(x: 151, y: 350))
     front.addLine(to: CGPoint(x: 873, y: 350))
     front.addQuadCurve(to: CGPoint(x: 915, y: 397), control: CGPoint(x: 921, y: 350))
-    front.addLine(to: CGPoint(x: 879, y: 754))
-    front.addQuadCurve(to: CGPoint(x: 825, y: 802), control: CGPoint(x: 873, y: 802))
-    front.addLine(to: CGPoint(x: 199, y: 802))
-    front.addQuadCurve(to: CGPoint(x: 145, y: 754), control: CGPoint(x: 151, y: 802))
+    front.addLine(to: CGPoint(x: 879 - stretch * 0.05, y: 754 + stretch))
+    front.addQuadCurve(to: CGPoint(x: 825 - stretch * 0.05, y: 802 + stretch), control: CGPoint(x: 873 - stretch * 0.05, y: 802 + stretch))
+    front.addLine(to: CGPoint(x: 199 + stretch * 0.05, y: 802 + stretch))
+    front.addQuadCurve(to: CGPoint(x: 145 + stretch * 0.05, y: 754 + stretch), control: CGPoint(x: 151 + stretch * 0.05, y: 802 + stretch))
     front.addLine(to: CGPoint(x: 109, y: 397))
     front.addQuadCurve(to: CGPoint(x: 151, y: 350), control: CGPoint(x: 103, y: 350))
     front.closeSubpath()
     fill(context, front, stops: [(0x6BA2FF, 1, 0), (0x2E6EEB, 1, 0.5), (0x1650D0, 1, 1)],
-         from: CGPoint(x: 512, y: 350), to: CGPoint(x: 512, y: 802))
+         from: CGPoint(x: 512, y: 350), to: CGPoint(x: 512, y: 802 + stretch))
     context.saveGState()
     context.addPath(front); context.clip()
     context.setStrokeColor(color(0xD6E5FF, alpha: 0.8)); context.setLineWidth(6)
@@ -103,7 +108,7 @@ func drawFace(_ context: CGContext) {
 
     // Cream label sunk into the pocket with "My" in navy, like the My Calc display, so the folder carries the
     // same blue frame and cream face as the other icons of the suite.
-    let window = CGRect(x: 214, y: 430, width: 596, height: 300)
+    let window = CGRect(x: 214, y: 430 + stretch * 0.3, width: 596, height: 300 + stretch * 0.4)
     let bezel = CGPath(roundedRect: window.insetBy(dx: -10, dy: -10), cornerWidth: 46, cornerHeight: 46, transform: nil)
     context.addPath(bezel); context.setFillColor(color(0x0B2F8A, alpha: 0.85)); context.fillPath()
     let label = CGPath(roundedRect: window, cornerWidth: 38, cornerHeight: 38, transform: nil)
@@ -116,7 +121,7 @@ func drawFace(_ context: CGContext) {
     context.addPath(CGPath(roundedRect: window.offsetBy(dx: 7, dy: 9), cornerWidth: 38, cornerHeight: 38, transform: nil))
     context.strokePath()
     context.restoreGState()
-    context.addPath(letteringPath("My", size: 250, baseline: CGPoint(x: 512, y: window.midY + 250 * 0.27)))
+    context.addPath(letteringPath("My", size: 280, baseline: CGPoint(x: 512, y: window.midY + 280 * 0.27)))
     context.setFillColor(color(0x0B1E5B)); context.fillPath()
 }
 

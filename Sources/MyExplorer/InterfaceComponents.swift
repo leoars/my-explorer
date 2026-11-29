@@ -77,7 +77,7 @@ final class FileNameCell: NSTableCellView {
     let shortcutBadge: NSImageView = FileIconImageView()
     let gitBadge: NSImageView = FileIconImageView()
     private var iconWidth: NSLayoutConstraint!
-    private var iconHeight: NSLayoutConstraint!
+    private(set) var iconHeight: NSLayoutConstraint!
     let label = ExplorerStyle.label("")
 
     override init(frame: NSRect) {

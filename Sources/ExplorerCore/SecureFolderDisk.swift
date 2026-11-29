@@ -235,7 +235,10 @@ enum SecureFolderDisk {
             guard let name = String(bytes: bytes.map { UInt8(bitPattern: $0) }, encoding: .utf8) else {
                 throw SecureFolderDiskError.verificationFailed
             }
-            if name == "com.apple.ResourceFork", original.st_mode & S_IFMT == S_IFREG {
+            if name == "com.apple.provenance" {
+                // Kernel-managed: a copy carries this app's provenance, not the source's.
+                continue
+            } else if name == "com.apple.ResourceFork", original.st_mode & S_IFMT == S_IFREG {
                 guard try digest(source.appendingPathComponent("..namedfork/rsrc")) ==
                     digest(copy.appendingPathComponent("..namedfork/rsrc")) else {
                     throw SecureFolderDiskError.verificationFailed

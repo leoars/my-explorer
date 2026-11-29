@@ -9,6 +9,7 @@
 "menu.navigate" = "Navigation";
 "menu.language" = "Sprache";
 "language.system" = "System";
+"command.new_window" = "Neues Fenster";
 "command.new_tab" = "Neuer Tab";
 "command.close_tab" = "Tab schließen";
 "command.cut_text" = "Text ausschneiden";
@@ -125,6 +126,7 @@
 "properties.folders.one" = "%@ Ordner";
 "properties.folders.other" = "%@ Ordner";
 "properties.contents_format" = "%@, %@";
+"properties.multiple_kinds" = "Mehrere Typen";
 
 // Archive operation errors
 "archive.error.invalidSelection" = "Wählen Sie mindestens eine lokale Datei oder einen lokalen Ordner aus.";
@@ -218,6 +220,7 @@
 "deletion.count" = "%@ Objekte im Plan";
 "deletion.partial" = "Der Löschvorgang wurde unterbrochen. Einige Objekte wurden möglicherweise gelöscht. Aktualisieren Sie die Liste zur Kontrolle.";
 "deletion.changed" = "Die Objekte haben sich seit der Planung geändert. Bereiten Sie den Löschvorgang erneut vor.";
+"deletion.permission_denied" = "Sie haben keine Berechtigung, diese Objekte in den Papierkorb zu legen.";
 "cloud.empty" = "Keine Verbindungen eingerichtet. Wählen Sie Ansicht → Verbindungen verwalten.";
 
 /* Local file preview pane */
@@ -602,6 +605,7 @@
 "view.mode.large_icons" = "Große Symbole";
 "view.mode.gallery" = "Galerie";
 "view.sort_by" = "Sortieren nach";
+"view.sort.group_order" = "Standardreihenfolge";
 "view.sort.ascending" = "Aufsteigend";
 "view.sort.descending" = "Absteigend";
 "command.new" = "Neu";
