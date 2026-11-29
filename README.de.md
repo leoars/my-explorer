@@ -21,7 +21,9 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Navigation
 
 - Ordnerbaum mit Benutzerordner, Schreibtisch, Dokumente, Downloads, Bilder, Musik, Videos, Dieser Mac, Volumes, Cloud-Speicher, Gesicherte Suchen, iPhone und iPad sowie Papierkorb.
+- **Favoriten** und **Zuletzt geöffnet** belegen im Baum je eine Zeile und öffnen ihre Ordner in der Liste, wie der Schnellzugriff in Windows 11. Die Liste lässt sich nach Spalten sortieren oder in der Reihenfolge der Gruppe lassen, und Favoriten werden durch Ziehen in der Liste geordnet.
 - Tabs, jeder mit eigenem Verlauf, eigener Auswahl, Sortierung und eigenem Filter. Die Taste für einen neuen Tab steht direkt hinter dem letzten Tab.
+- Mehrere Fenster: **Datei › Neues Fenster** (⌘N) oder das Menü des Dock-Symbols öffnet ein weiteres Fenster im Ordner des vorderen Fensters, mit eigenen Tabs.
 - Eine einzige Adressleiste: Sie zeigt den anklickbaren Ordnerpfad und wird beim Anklicken zum Pfad als Text, mit Vorschlägen während der Eingabe.
 - **Zurück**, **Vorwärts**, **Übergeordneter Ordner** und **Aktualisieren**. Die Liste aktualisiert sich von selbst, wenn sich Dateien außerhalb der App ändern.
 - **Diesen Ordner filtern** nach Namen und **Dateien suchen…** nach Name, Erweiterung, Inhalt, Datum und Tags, in diesem Ordner oder auf dem gesamten Mac. Suchen lassen sich im Baum sichern.
@@ -40,19 +42,32 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Dateioperationen
 
 - Befehlsleiste mit **Neu**, **Ausschneiden**, **Kopieren**, **Einfügen**, **Umbenennen**, **Teilen** und **Löschen**.
+- **Neuer Ordner** legt den Ordner direkt in der Liste an, mit bearbeitbarem Namen: Eingabe behält den Namen, Esc verwirft den Ordner.
+- Ausgeschnittene Objekte erscheinen abgeblendet, bis sie eingefügt werden, wie in Windows.
 - Kopieren und Bewegen mit Fortschritt, Pause und Überprüfung. Wenn der Name bereits vorhanden ist: ersetzen, Ordner zusammenführen, beide behalten oder überspringen.
+- Kopier-, Verschiebe- und Löschvorgänge laufen gleichzeitig, wie in Windows 11: je eine Zeile im Fortschrittsfenster, mit eigenem **Anhalten** und **Abbrechen**. Ein Vorgang an Objekten, die ein anderer gerade verwendet, wartet und startet von selbst.
 - **Rückgängig** für bis zu 20 Kopier-, Verschiebe- und Löschvorgänge der Sitzung.
 - Umbenennen an Ort und Stelle mit F2 oder mit einem langsamen zweiten Klick auf den Namen.
 - Papierkorb im Baum, mit **Zurücklegen**, **Endgültig löschen…** und **Papierkorb entleeren…**.
+- Nach dem Löschen ist das nächste Objekt ausgewählt: erneutes Drücken von Del löscht auch dieses. Das lässt sich in den Optionen abschalten.
+- Fehlt die Berechtigung, einen Ordner in den Papierkorb zu legen, fragt macOS nach dem Administratorpasswort, wie im Finder. Verweigert der Datenschutz von macOS (etwa in iCloud Drive ohne Festplattenvollzugriff), erklärt die App das und öffnet die Einstellung.
 - **Als ZIP komprimieren** und **ZIP entpacken**.
 - Drag & Drop innerhalb der App, in andere Apps und aus ihnen heraus.
 - **Eigenschaften** mit Pfad und Zugriffsrechten; bei einem Volume gesamte, belegte und freie Kapazität.
+- **Eigenschaften** mehrerer Objekte: Anzahl, Art und Gesamtgröße, einschließlich des Ordnerinhalts.
 - **Öffnen mit…**, **Teilen…** (auch per AirDrop), **Finder-Tags bearbeiten…** und **Pfad kopieren**.
 - Schnellaktionen für Bilder und PDFs: drehen, in JPEG oder PNG konvertieren und PDF erstellen.
+
+### Makros
+
+- **Makro aufzeichnen** zeichnet die Tasten auf, die Sie in den Fenstern von My Explorer drücken; **Aufzeichnung beenden** fragt nach einem Namen. Klicks werden nicht aufgezeichnet.
+- **Makro ausführen** wiederholt das ausgewählte Makro im vorderen Fenster. Der Pfeil daneben listet die Makros nach Namen, um eines auszuwählen, umzubenennen oder zu löschen.
+- In den Optionen wählen Sie, ob ein Makro die Pausen zwischen den Tasten behält oder die Tasten nacheinander ausführt, so schnell die App folgen kann.
 
 ### Vorschaubereich und Medienbetrachter
 
 - Der Vorschaubereich zeigt Bilder, Video und Audio mit Wiedergabesteuerung, PDFs zum Blättern und alle übrigen Typen über die Übersicht (Quick Look).
+- AVI-Videos (H.264, HEVC oder Motion JPEG, mit PCM-, AAC- oder MP3-Ton) laufen im Vorschaubereich und im Viewer, ohne langwierige Umwandlung.
 - Markdown-Dateien erscheinen im Vorschaubereich formatiert (Überschriften, Listen und Aufgabenlisten, Tabellen, Code mit Syntaxhervorhebung, Fußnoten, Bilder aus demselben Ordner), mit einem Schalter für den Quelltext. Bilder aus dem Netz werden nicht geladen, und Links öffnen sich nur per Klick.
 - Der Betrachter öffnet Bilder, Videos und Audiodateien in einem eigenen Fenster, wechselt mit den Pfeiltasten durch die Dateien des Ordners und zoomt von 1 % bis 800 %.
 - Animierte Bilder (WebP, GIF, APNG) werden abgespielt.
@@ -92,6 +107,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Optionen und Erscheinungsbild
 
 - Tabs oder den letzten Ordner beim Öffnen wiederherstellen, Löschvorgänge bestätigen, den Baum bis zum geöffneten Ordner aufklappen und Sprache der Oberfläche.
+- Beim ersten Start jedes Tages prüft die App, ob sie noch Festplattenvollzugriff hat, den das Löschen in iCloud Drive braucht, und erklärt, wie er wieder aktiviert wird.
 - Getrennte Schriftgrößen für Baum, Liste, Menüs und Leisten. Helles oder dunkles Design, passend zum System.
 - Updates: Die App kann beim Öffnen nach neuen Versionen suchen und die Version installieren, der du zustimmst.
 - Verfügbar auf Portugiesisch, Englisch, Spanisch, Französisch, Deutsch, Japanisch, Koreanisch und Italienisch, mit sofortigem Wechsel.
@@ -107,6 +123,7 @@ Die Kurzbefehle mit Strg funktionieren so, wie du sie bereits kennst, auch in Te
 | Tasten | Aktion |
 | --- | --- |
 | Strg+T / Strg+W | Tab öffnen oder schließen |
+| ⌘N | Neues Fenster |
 | Strg+Tab / Strg+Shift+Tab | Nächster oder vorheriger Tab |
 | Strg+L | Adresse bearbeiten |
 | Strg+F / F3 | Aktuellen Ordner filtern |

@@ -21,7 +21,9 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Navegação
 
 - Árvore de pastas com Pasta pessoal, Área de Trabalho, Documentos, Downloads, Imagens, Música, Vídeos, Este Mac, Volumes, Armazenamento em nuvem, Buscas salvas, iPhone e iPad e Lixeira.
+- **Preferidas** e **Recentes** ocupam uma linha cada na árvore e abrem as pastas na lista, como o Acesso rápido do Windows 11. A lista pode ser ordenada por coluna ou ficar na ordem do grupo, e as preferidas são postas em ordem arrastando na lista.
 - Abas, cada uma com histórico, seleção, ordenação e filtro próprios. O botão de nova aba fica logo depois da última.
+- Várias janelas: **Arquivo › Nova janela** (⌘N) ou o menu do ícone no Dock abre outra janela na pasta da janela da frente, com abas próprias.
 - Uma barra de endereço só: mostra a trilha de pastas clicável e vira o caminho em texto quando você clica nela, com sugestões enquanto digita.
 - **Voltar**, **Avançar**, **Subir** e **Atualizar**. A lista se atualiza sozinha quando os arquivos mudam por fora.
 - **Filtrar esta pasta** pelo nome, e **Pesquisar arquivos…** por nome, extensão, conteúdo, data e etiquetas, nesta pasta ou no Mac inteiro. As buscas podem ser salvas na árvore.
@@ -40,19 +42,32 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Operações com arquivos
 
 - Barra de comandos com **Novo**, **Recortar**, **Copiar**, **Colar**, **Renomear**, **Compartilhar** e **Excluir**.
+- **Nova pasta** cria a pasta direto na lista, com o nome pronto para editar: Enter mantém o nome e Esc cancela a pasta.
+- Itens recortados ficam esmaecidos até serem colados, como no Windows.
 - Copiar e mover com progresso, pausa e verificação. Se o nome já existir: substituir, mesclar pastas, manter ambos ou ignorar.
+- Cópias, movimentações e exclusões rodam ao mesmo tempo, como no Windows 11: uma linha para cada uma na janela de progresso, com **Pausar** e **Cancelar** próprios. Uma operação sobre itens que outra está usando espera a vez e começa sozinha.
 - **Desfazer** para até 20 cópias, movimentações e exclusões da sessão.
 - Renomear no próprio lugar com F2 ou com um segundo clique lento no nome.
 - Lixeira na árvore, com **Restaurar**, **Excluir definitivamente…** e **Esvaziar Lixeira…**.
+- Depois de excluir, o item seguinte fica selecionado: basta apertar Del de novo para excluí-lo também. Dá para desligar em Opções.
+- Quando falta permissão para mover uma pasta para a Lixeira, o macOS pede a senha de administrador, como no Finder. Quando quem recusa é a privacidade do macOS (por exemplo, no iCloud Drive sem o Acesso Total ao Disco), o app explica e abre o ajuste.
 - **Compactar para ZIP** e **Extrair ZIP**.
 - Arrastar e soltar dentro do aplicativo, para outros aplicativos e a partir deles.
 - **Propriedades** com caminho e permissões; em um volume, capacidade total, usada e livre.
+- **Propriedades** de vários itens: quantos são, o tipo e o tamanho total, contando o que há dentro das pastas.
 - **Abrir com…**, **Compartilhar…** (inclusive por AirDrop), **Editar etiquetas do Finder…** e **Copiar caminho**.
 - Ações rápidas para imagens e PDFs: girar, converter em JPEG ou PNG e criar PDF.
+
+### Macros
+
+- **Gravar macro** grava as teclas que você aperta nas janelas do My Explorer; **Parar gravação** pede um nome. Cliques não são gravados.
+- **Executar macro** repete a macro selecionada na janela da frente. A setinha ao lado lista as macros pelo nome, para escolher, renomear ou excluir.
+- Em Opções, escolha se a macro guarda o intervalo entre as teclas ou as executa uma após a outra, o mais rápido que o app acompanha.
 
 ### Painel de visualização e visualizador de mídia
 
 - O painel de visualização mostra imagens, vídeo e áudio com controles de reprodução, PDF com passagem de páginas e os demais tipos pelo Quick Look.
+- Vídeos AVI (H.264, HEVC ou Motion JPEG, com som PCM, AAC ou MP3) tocam no painel de visualização e no visualizador, sem conversão demorada.
 - Arquivos Markdown aparecem formatados no painel de visualização (títulos, listas e listas de tarefas, tabelas, código com realce de sintaxe, notas de rodapé, imagens da mesma pasta), com um botão para ver o texto original. Imagens remotas não são baixadas, e os links só abrem com um clique.
 - O visualizador abre imagens, vídeos e áudios em janela própria, avança pelos arquivos da pasta com as setas e dá zoom de 1% a 800%.
 - Imagens animadas (WebP, GIF, APNG) são reproduzidas.
@@ -92,6 +107,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Opções e aparência
 
 - Restaurar as abas ou a última pasta ao abrir, confirmar exclusões, expandir a árvore até a pasta aberta e idioma da interface.
+- Na primeira abertura de cada dia, o app confere se ainda tem o Acesso Total ao Disco, que a exclusão no iCloud Drive exige, e explica como ativá-lo de novo.
 - Tamanhos de fonte separados para a árvore, a lista, os menus e as barras. Tema claro ou escuro, seguindo o sistema.
 - Atualizações: o aplicativo pode verificar novas versões ao abrir e instalar a que você aceitar.
 - Disponível em português, inglês, espanhol, francês, alemão, japonês, coreano e italiano, com troca imediata.
@@ -107,6 +123,7 @@ Os atalhos com Ctrl funcionam como você já conhece, inclusive nos campos de te
 | Teclas | Ação |
 | --- | --- |
 | Ctrl+T / Ctrl+W | Abrir ou fechar uma aba |
+| ⌘N | Nova janela |
 | Ctrl+Tab / Ctrl+Shift+Tab | Próxima aba ou aba anterior |
 | Ctrl+L | Editar o endereço |
 | Ctrl+F / F3 | Filtrar a pasta atual |

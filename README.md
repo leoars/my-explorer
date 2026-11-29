@@ -21,7 +21,9 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### Navigation
 
 - Folder tree with Home, Desktop, Documents, Downloads, Pictures, Music, Videos, This Mac, Volumes, Cloud storage, Saved searches, iPhone and iPad, and Trash.
+- **Favorites** and **Recent** take one row each in the tree and open their folders in the list, like Quick access in Windows 11. The list can be sorted by column or kept in the group's order, and favorites are put in order by dragging them in the list.
 - Tabs, each with its own history, selection, sorting and filter. The new tab button sits right after the last tab.
+- Several windows: **File › New window** (⌘N) or the menu of the Dock icon opens another window on the folder in front, with tabs of its own.
 - A single address bar: it shows the clickable folder trail and turns into the path as text when you click it, with suggestions as you type.
 - **Back**, **Forward**, **Up** and **Refresh**. The list refreshes by itself when files change outside the app.
 - **Filter this folder** by name, and **Search Files…** by name, extension, content, date and tags, in this folder or across the whole Mac. Searches can be saved to the tree.
@@ -40,19 +42,32 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### File operations
 
 - Command bar with **New**, **Cut**, **Copy**, **Paste**, **Rename**, **Share** and **Delete**.
+- **New folder** creates the folder right in the list, with its name ready to edit: Enter keeps the name and Esc cancels the folder.
+- Cut items look dimmed until they are pasted, as in Windows.
 - Copy and move with progress, pause and verification. If the name already exists: replace, merge folders, keep both or skip.
+- Copies, moves and deletions run at the same time, as in Windows 11: one row each in the progress window, with its own **Pause** and **Cancel**. An operation on items another one is using waits its turn and starts by itself.
 - **Undo** for up to 20 copies, moves and deletions in the session.
 - Rename in place with F2 or with a slow second click on the name.
 - Trash in the tree, with **Put Back**, **Delete Permanently…** and **Empty Trash…**.
+- After a deletion the next item is selected, so pressing Del again deletes it too. This can be turned off in Options.
+- When you lack permission to move a folder to the Trash, macOS asks for the administrator password, as in the Finder. When it is macOS privacy that refuses (for example in iCloud Drive without Full Disk Access), the app says so and opens the setting instead.
 - **Compress to ZIP** and **Extract ZIP**.
 - Drag and drop inside the app, to other apps and from them.
 - **Properties** with path and permissions; on a volume, total, used and free capacity.
+- **Properties** of several items: how many, their kind and the total size, counting what is inside the folders.
 - **Open with…**, **Share…** (including AirDrop), **Edit Finder tags…** and **Copy path**.
 - Quick actions for images and PDFs: rotate, convert to JPEG or PNG, and create a PDF.
+
+### Macros
+
+- **Record Macro** records the keys you press in the windows of My Explorer; **Stop Recording** asks for a name. Clicks are not recorded.
+- **Run Macro** plays the chosen macro in the window in front. The arrow next to it lists the macros by name, to choose one, rename it or delete it.
+- In Options, choose whether a macro keeps the pauses between keys or plays them one after the other, as fast as the app keeps up.
 
 ### Preview pane and media viewer
 
 - The preview pane shows images, video and audio with playback controls, PDFs with page navigation, and other types through Quick Look.
+- AVI videos (H.264, HEVC or Motion JPEG, with PCM, AAC or MP3 sound) play in the preview pane and in the viewer, without slow conversion.
 - Markdown files are shown formatted in the preview pane (headings, lists and task lists, tables, code with syntax highlighting, footnotes, images from the same folder), with a switch to the source text. Remote images are not downloaded, and links open only when clicked.
 - The viewer opens images, videos and audio in a window of its own, moves through the folder's files with the arrow keys and zooms from 1% to 800%.
 - Animated images (WebP, GIF, APNG) play.
@@ -92,6 +107,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### Options and appearance
 
 - Restore the tabs or the last folder at launch, confirm deletions, expand the tree to the open folder, and interface language.
+- On the first launch of each day, the app checks that it still has Full Disk Access, which deleting in iCloud Drive needs, and explains how to turn it back on.
 - Separate font sizes for the tree, the list, the menus and the bars. Light or dark theme, following the system.
 - Updates: the app can check for new versions at launch and install the one you accept.
 - Available in Portuguese, English, Spanish, French, German, Japanese, Korean and Italian, switching instantly.
@@ -107,6 +123,7 @@ The Ctrl shortcuts work the way you already know, including in text fields; so d
 | Keys | Action |
 | --- | --- |
 | Ctrl+T / Ctrl+W | Open or close a tab |
+| ⌘N | New window |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next or previous tab |
 | Ctrl+L | Edit the address |
 | Ctrl+F / F3 | Filter the current folder |

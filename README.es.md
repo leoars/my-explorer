@@ -21,7 +21,9 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Navegación
 
 - Árbol de carpetas con Carpeta personal, Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos, Este Mac, Volúmenes, Almacenamiento en la nube, Búsquedas guardadas, iPhone y iPad y Papelera.
+- **Favoritas** y **Recientes** ocupan una fila cada una en el árbol y abren sus carpetas en la lista, como el Acceso rápido de Windows 11. La lista se puede ordenar por columna o dejar en el orden del grupo, y las favoritas se ordenan arrastrándolas en la lista.
 - Pestañas, cada una con su propio historial, selección, orden y filtro. El botón de nueva pestaña queda justo después de la última.
+- Varias ventanas: **Archivo › Nueva ventana** (⌘N) o el menú del icono en el Dock abre otra ventana en la carpeta de la ventana del frente, con sus propias pestañas.
 - Una sola barra de direcciones: muestra la ruta de carpetas en la que puedes hacer clic y se convierte en la ruta en texto cuando haces clic en ella, con sugerencias mientras escribes.
 - **Atrás**, **Adelante**, **Subir** y **Actualizar**. La lista se actualiza sola cuando los archivos cambian desde fuera.
 - **Filtrar esta carpeta** por nombre y **Buscar archivos…** por nombre, extensión, contenido, fecha y etiquetas, en esta carpeta o en todo el Mac. Las búsquedas se pueden guardar en el árbol.
@@ -40,19 +42,32 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Operaciones con archivos
 
 - Barra de comandos con **Nuevo**, **Cortar**, **Copiar**, **Pegar**, **Cambiar nombre**, **Compartir** y **Eliminar**.
+- **Nueva carpeta** crea la carpeta directamente en la lista, con el nombre listo para editar: Intro mantiene el nombre y Esc cancela la carpeta.
+- Los elementos cortados se ven atenuados hasta que se pegan, como en Windows.
 - Copiar y mover con progreso, pausa y verificación. Si el nombre ya existe: reemplazar, combinar carpetas, conservar ambos u omitir.
+- Las copias, los traslados y las eliminaciones se ejecutan a la vez, como en Windows 11: una fila para cada uno en la ventana de progreso, con su propio **Pausar** y **Cancelar**. Una operación sobre elementos que otra está usando espera su turno y empieza sola.
 - **Deshacer** para hasta 20 copias, traslados y eliminaciones de la sesión.
 - Cambiar el nombre en el propio lugar con F2 o con un segundo clic lento sobre el nombre.
 - Papelera en el árbol, con **Restaurar**, **Eliminar definitivamente…** y **Vaciar papelera…**.
+- Después de eliminar, queda seleccionado el elemento siguiente: basta con volver a pulsar Del para eliminarlo también. Se puede desactivar en Opciones.
+- Cuando falta permiso para mover una carpeta a la Papelera, macOS pide la contraseña de administrador, como en el Finder. Cuando quien lo impide es la privacidad de macOS (por ejemplo, en iCloud Drive sin acceso total al disco), la app lo explica y abre el ajuste.
 - **Comprimir en ZIP** y **Extraer ZIP**.
 - Arrastrar y soltar dentro de la aplicación, hacia otras aplicaciones y desde ellas.
 - **Propiedades** con ruta y permisos; en un volumen, capacidad total, usada y libre.
+- **Propiedades** de varios elementos: cuántos son, su tipo y el tamaño total, contando lo que hay dentro de las carpetas.
 - **Abrir con…**, **Compartir…** (también por AirDrop), **Editar etiquetas del Finder…** y **Copiar ruta**.
 - Acciones rápidas para imágenes y PDF: girar, convertir a JPEG o PNG y crear un PDF.
+
+### Macros
+
+- **Grabar macro** graba las teclas que pulsas en las ventanas de My Explorer; **Detener grabación** pide un nombre. Los clics no se graban.
+- **Ejecutar macro** repite la macro seleccionada en la ventana del frente. La flecha de al lado lista las macros por nombre, para elegir una, cambiarle el nombre o eliminarla.
+- En Opciones, elige si la macro guarda el intervalo entre las teclas o las ejecuta una tras otra, tan rápido como la app pueda seguir.
 
 ### Panel de vista previa y visor multimedia
 
 - El panel de vista previa muestra imágenes, vídeo y audio con controles de reproducción, PDF con paso de páginas y los demás tipos mediante Vista Rápida (Quick Look).
+- Los vídeos AVI (H.264, HEVC o Motion JPEG, con sonido PCM, AAC o MP3) se reproducen en el panel de vista previa y en el visor, sin conversiones lentas.
 - Los archivos Markdown se muestran con formato en el panel de vista previa (títulos, listas y listas de tareas, tablas, código con resaltado de sintaxis, notas al pie, imágenes de la misma carpeta), con un selector para ver el texto original. Las imágenes remotas no se descargan y los enlaces solo se abren con un clic.
 - El visor abre imágenes, vídeos y audio en una ventana propia, avanza por los archivos de la carpeta con las flechas y permite un zoom del 1 % al 800 %.
 - Las imágenes animadas (WebP, GIF, APNG) se reproducen.
@@ -92,6 +107,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Opciones y apariencia
 
 - Restaurar las pestañas o la última carpeta al abrir, confirmar las eliminaciones, expandir el árbol hasta la carpeta abierta e idioma de la interfaz.
+- En la primera apertura de cada día, la app comprueba que sigue teniendo el acceso total al disco, que necesita para eliminar en iCloud Drive, y explica cómo volver a activarlo.
 - Tamaños de letra independientes para el árbol, la lista, los menús y las barras. Tema claro u oscuro, según el sistema.
 - Actualizaciones: la aplicación puede buscar nuevas versiones al abrirse e instalar la que aceptes.
 - Disponible en portugués, inglés, español, francés, alemán, japonés, coreano e italiano, con cambio inmediato.
@@ -107,6 +123,7 @@ Los atajos con Ctrl funcionan como ya los conoces, también en los campos de tex
 | Teclas | Acción |
 | --- | --- |
 | Ctrl+T / Ctrl+W | Abrir o cerrar una pestaña |
+| ⌘N | Nueva ventana |
 | Ctrl+Tab / Ctrl+Shift+Tab | Pestaña siguiente o anterior |
 | Ctrl+L | Editar la dirección |
 | Ctrl+F / F3 | Filtrar la carpeta actual |

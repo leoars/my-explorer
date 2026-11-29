@@ -21,7 +21,9 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 ### Navigazione
 
 - Albero delle cartelle con Cartella personale, Scrivania, Documenti, Download, Immagini, Musica, Video, Questo Mac, Volumi, Archiviazione cloud, Ricerche salvate, iPhone e iPad e Cestino.
+- **Preferite** e **Recenti** occupano una riga ciascuna nell’albero e aprono le loro cartelle nell’elenco, come l’Accesso rapido di Windows 11. L’elenco si può ordinare per colonna o lasciare nell’ordine del gruppo, e le preferite si riordinano trascinandole nell’elenco.
 - Schede, ciascuna con cronologia, selezione, ordinamento e filtro propri. Il pulsante per una nuova scheda si trova subito dopo l’ultima.
+- Più finestre: **File › Nuova finestra** (⌘N) o il menu dell’icona nel Dock apre un’altra finestra sulla cartella della finestra in primo piano, con le proprie schede.
 - Una sola barra degli indirizzi: mostra il percorso delle cartelle su cui puoi fare clic e diventa il percorso in formato testo quando ci fai clic, con suggerimenti mentre scrivi.
 - **Indietro**, **Avanti**, **Cartella superiore** e **Aggiorna**. L’elenco si aggiorna da solo quando i file cambiano dall’esterno.
 - **Filtra questa cartella** per nome e **Cerca file…** per nome, estensione, contenuto, data e tag, in questa cartella o in tutto il Mac. Le ricerche si possono salvare nell’albero.
@@ -40,19 +42,32 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 ### Operazioni sui file
 
 - Barra dei comandi con **Nuovo**, **Taglia**, **Copia**, **Incolla**, **Rinomina**, **Condividi** ed **Elimina**.
+- **Nuova cartella** crea la cartella direttamente nell’elenco, con il nome pronto da modificare: Invio mantiene il nome ed Esc annulla la cartella.
+- Gli elementi tagliati appaiono attenuati finché non vengono incollati, come in Windows.
 - Copia e spostamento con avanzamento, pausa e verifica. Se il nome esiste già: sostituire, unire le cartelle, conservare entrambi o ignorare.
+- Copie, spostamenti ed eliminazioni avvengono contemporaneamente, come in Windows 11: una riga per ciascuno nella finestra di avanzamento, con **Pausa** e **Annulla** propri. Un’operazione su elementi che un’altra sta usando attende il proprio turno e parte da sola.
 - **Annulla** per un massimo di 20 copie, spostamenti ed eliminazioni della sessione.
 - Rinomina sul posto con F2 o con un secondo clic lento sul nome.
 - Cestino nell’albero, con **Ripristina**, **Elimina definitivamente…** e **Svuota cestino…**.
+- Dopo un’eliminazione resta selezionato l’elemento successivo: basta premere di nuovo Del per eliminare anche quello. Si può disattivare nelle Opzioni.
+- Quando manca il permesso di spostare una cartella nel Cestino, macOS chiede la password di amministratore, come nel Finder. Quando è la privacy di macOS a rifiutare (per esempio in iCloud Drive senza accesso completo al disco), l’app lo spiega e apre l’impostazione.
 - **Comprimi in ZIP** ed **Estrai ZIP**.
 - Trascinamento all’interno dell’app, verso altre applicazioni e da esse.
 - **Proprietà** con percorso e permessi; su un volume, capacità totale, utilizzata e libera.
+- **Proprietà** di più elementi: quanti sono, il tipo e la dimensione totale, contando il contenuto delle cartelle.
 - **Apri con…**, **Condividi…** (anche tramite AirDrop), **Modifica tag del Finder…** e **Copia percorso**.
 - Azioni rapide per immagini e PDF: ruotare, convertire in JPEG o PNG e creare un PDF.
+
+### Macro
+
+- **Registra macro** registra i tasti premuti nelle finestre di My Explorer; **Interrompi registrazione** chiede un nome. I clic non vengono registrati.
+- **Esegui macro** ripete la macro scelta nella finestra in primo piano. La freccia accanto elenca le macro per nome, per sceglierne una, rinominarla o eliminarla.
+- Nelle Opzioni scegli se la macro conserva l’intervallo tra i tasti o li esegue uno dopo l’altro, alla velocità che l’app riesce a seguire.
 
 ### Riquadro di anteprima e visualizzatore multimediale
 
 - Il riquadro di anteprima mostra immagini, video e audio con i controlli di riproduzione, i PDF con lo scorrimento delle pagine e gli altri tipi tramite Visualizzazione rapida (Quick Look).
+- I video AVI (H.264, HEVC o Motion JPEG, con audio PCM, AAC o MP3) si riproducono nel pannello di anteprima e nel visualizzatore, senza conversioni lente.
 - I file Markdown sono mostrati formattati nel riquadro di anteprima (titoli, elenchi ed elenchi di attività, tabelle, codice con evidenziazione della sintassi, note a piè di pagina, immagini della stessa cartella), con un selettore per vedere il testo sorgente. Le immagini remote non vengono scaricate e i link si aprono solo con un clic.
 - Il visualizzatore apre immagini, video e audio in una finestra dedicata, scorre i file della cartella con le frecce e ingrandisce dall’1% all’800%.
 - Le immagini animate (WebP, GIF, APNG) vengono riprodotte.
@@ -92,6 +107,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 ### Opzioni e aspetto
 
 - Ripristinare le schede o l’ultima cartella all’apertura, confermare le eliminazioni, espandere l’albero fino alla cartella aperta e lingua dell’interfaccia.
+- Alla prima apertura di ogni giorno, l’app verifica di avere ancora l’accesso completo al disco, necessario per eliminare in iCloud Drive, e spiega come riattivarlo.
 - Dimensioni dei caratteri separate per l’albero, l’elenco, i menu e le barre. Tema chiaro o scuro, in base al sistema.
 - Aggiornamenti: l’app può cercare nuove versioni all’apertura e installare quella che accetti.
 - Disponibile in portoghese, inglese, spagnolo, francese, tedesco, giapponese, coreano e italiano, con cambio immediato.
@@ -107,6 +123,7 @@ Le scorciatoie con Ctrl funzionano come già le conosci, anche nei campi di test
 | Tasti | Azione |
 | --- | --- |
 | Ctrl+T / Ctrl+W | Aprire o chiudere una scheda |
+| ⌘N | Nuova finestra |
 | Ctrl+Tab / Ctrl+Shift+Tab | Scheda successiva o precedente |
 | Ctrl+L | Modificare l’indirizzo |
 | Ctrl+F / F3 | Filtrare la cartella corrente |

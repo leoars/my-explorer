@@ -21,7 +21,9 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Navigation
 
 - Arborescence des dossiers avec Dossier personnel, Bureau, Documents, Téléchargements, Images, Musique, Vidéos, Ce Mac, Volumes, Stockage cloud, Recherches enregistrées, iPhone et iPad et Corbeille.
+- **Favoris** et **Récents** occupent chacun une ligne dans l’arborescence et ouvrent leurs dossiers dans la liste, comme l’Accès rapide de Windows 11. La liste peut être triée par colonne ou garder l’ordre du groupe, et les favoris se réordonnent en les faisant glisser dans la liste.
 - Des onglets, chacun avec son historique, sa sélection, son tri et son filtre. Le bouton de nouvel onglet se trouve juste après le dernier.
+- Plusieurs fenêtres : **Fichier › Nouvelle fenêtre** (⌘N) ou le menu de l’icône du Dock ouvre une autre fenêtre sur le dossier de la fenêtre au premier plan, avec ses propres onglets.
 - Une seule barre d’adresse : elle affiche le fil des dossiers, cliquable, et se transforme en chemin au format texte quand vous cliquez dessus, avec des suggestions pendant la saisie.
 - **Précédent**, **Suivant**, **Dossier parent** et **Actualiser**. La liste s’actualise d’elle-même quand les fichiers changent en dehors de l’application.
 - **Filtrer ce dossier** par nom, et **Rechercher des fichiers…** par nom, extension, contenu, date et étiquettes, dans ce dossier ou sur tout le Mac. Les recherches peuvent être enregistrées dans l’arborescence.
@@ -40,19 +42,32 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Opérations sur les fichiers
 
 - Barre de commandes avec **Nouveau**, **Couper**, **Copier**, **Coller**, **Renommer**, **Partager** et **Supprimer**.
+- **Nouveau dossier** crée le dossier directement dans la liste, avec le nom prêt à être modifié : Entrée garde le nom et Échap annule le dossier.
+- Les éléments coupés apparaissent estompés jusqu’à ce qu’ils soient collés, comme dans Windows.
 - Copie et déplacement avec progression, pause et vérification. Si le nom existe déjà : remplacer, fusionner les dossiers, conserver les deux ou ignorer.
+- Les copies, déplacements et suppressions s’exécutent en même temps, comme dans Windows 11 : une ligne pour chacun dans la fenêtre de progression, avec ses propres boutons **Pause** et **Annuler**. Une opération sur des éléments qu’une autre utilise attend son tour et démarre seule.
 - **Annuler** pour un maximum de 20 copies, déplacements et suppressions de la session.
 - Renommage sur place avec F2 ou par un second clic lent sur le nom.
 - Corbeille dans l’arborescence, avec **Remettre**, **Supprimer définitivement…** et **Vider la corbeille…**.
+- Après une suppression, l’élément suivant est sélectionné : il suffit d’appuyer de nouveau sur Del pour le supprimer aussi. Cela peut être désactivé dans les Options.
+- Quand vous n’avez pas l’autorisation de placer un dossier dans la Corbeille, macOS demande le mot de passe administrateur, comme dans le Finder. Quand c’est la confidentialité de macOS qui refuse (par exemple dans iCloud Drive sans accès complet au disque), l’app l’explique et ouvre le réglage.
 - **Compresser en ZIP** et **Extraire le ZIP**.
 - Glisser-déposer dans l’application, vers d’autres applications et depuis celles-ci.
 - **Propriétés** avec le chemin et les autorisations ; pour un volume, capacité totale, utilisée et libre.
+- **Propriétés** de plusieurs éléments : leur nombre, leur type et la taille totale, en comptant le contenu des dossiers.
 - **Ouvrir avec…**, **Partager…** (y compris par AirDrop), **Modifier les étiquettes du Finder…** et **Copier le chemin**.
 - Actions rapides pour les images et les PDF : faire pivoter, convertir en JPEG ou PNG et créer un PDF.
+
+### Macros
+
+- **Enregistrer une macro** enregistre les touches que vous pressez dans les fenêtres de My Explorer ; **Arrêter l’enregistrement** demande un nom. Les clics ne sont pas enregistrés.
+- **Exécuter une macro** rejoue la macro choisie dans la fenêtre au premier plan. La flèche à côté liste les macros par nom, pour en choisir une, la renommer ou la supprimer.
+- Dans les Options, choisissez si la macro garde l’intervalle entre les touches ou les exécute l’une après l’autre, aussi vite que l’app suit.
 
 ### Volet d’aperçu et visionneuse multimédia
 
 - Le volet d’aperçu affiche les images, la vidéo et l’audio avec des commandes de lecture, les PDF avec le défilement des pages et les autres types grâce à Coup d’œil (Quick Look).
+- Les vidéos AVI (H.264, HEVC ou Motion JPEG, avec son PCM, AAC ou MP3) se lisent dans le panneau d’aperçu et dans la visionneuse, sans conversion lente.
 - Les fichiers Markdown s’affichent mis en forme dans le volet d’aperçu (titres, listes et listes de tâches, tableaux, code avec coloration syntaxique, notes de bas de page, images du même dossier), avec un bouton pour voir le texte source. Les images distantes ne sont pas téléchargées et les liens ne s’ouvrent que d’un clic.
 - La visionneuse ouvre les images, les vidéos et les fichiers audio dans une fenêtre à part, passe d’un fichier du dossier à l’autre avec les flèches et zoome de 1 % à 800 %.
 - Les images animées (WebP, GIF, APNG) sont lues.
@@ -92,6 +107,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Options et apparence
 
 - Restaurer les onglets ou le dernier dossier à l’ouverture, confirmer les suppressions, développer l’arborescence jusqu’au dossier ouvert et langue de l’interface.
+- À la première ouverture de chaque jour, l’app vérifie qu’elle a toujours l’accès complet au disque, nécessaire pour supprimer dans iCloud Drive, et explique comment le réactiver.
 - Tailles de police distinctes pour l’arborescence, la liste, les menus et les barres. Thème clair ou sombre, selon le système.
 - Mises à jour : l’application peut rechercher les nouvelles versions à l’ouverture et installer celle que vous acceptez.
 - Disponible en portugais, anglais, espagnol, français, allemand, japonais, coréen et italien, avec changement immédiat.
@@ -107,6 +123,7 @@ Les raccourcis avec Ctrl fonctionnent comme vous les connaissez déjà, y compri
 | Touches | Action |
 | --- | --- |
 | Ctrl+T / Ctrl+W | Ouvrir ou fermer un onglet |
+| ⌘N | Nouvelle fenêtre |
 | Ctrl+Tab / Ctrl+Shift+Tab | Onglet suivant ou précédent |
 | Ctrl+L | Modifier l’adresse |
 | Ctrl+F / F3 | Filtrer le dossier actuel |
