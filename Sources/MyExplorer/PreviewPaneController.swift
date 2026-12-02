@@ -485,7 +485,6 @@ final class PreviewPaneController: NSViewController {
 
     /// An animated picture plays in the pane, in place of its first frame.
     private func animateIfAnimated(_ url: URL, generation expectedGeneration: UInt64) {
-        guard !SecureFolderService.isSessionURL(url) else { return }
         Task { [weak self] in
             guard await Task.detached(priority: .userInitiated, operation: { ImageAnimation.isAnimated(url) }).value,
                   let self, self.generation == expectedGeneration, self.previewedURL == url, !self.imageView.isHidden else { return }

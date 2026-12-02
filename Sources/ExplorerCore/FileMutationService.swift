@@ -34,6 +34,28 @@ public struct FileMutationService: Sendable {
             return destination
         }
     }
+    /// Writes a new file; never replaces anything (O_EXCL) nor follows a link in the last name.
+    public func newFile(in parent: URL, name: String, contents: Data) async throws -> URL {
+        guard Self.validName(name) else { throw FileMutationFailure(.invalidName) }
+        return try await run {
+            guard parent.isFileURL, !LocalTransferRecovery.isProtected(parent) else { throw FileMutationFailure(.io) }
+            let destination = parent.appendingPathComponent(name, isDirectory: false)
+            let fd = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+            guard fd >= 0 else { throw FileMutationFailure(errno == EEXIST ? .conflict : .io) }
+            var failed = false
+            contents.withUnsafeBytes { buffer in
+                var offset = 0
+                while offset < buffer.count {
+                    let written = write(fd, buffer.baseAddress! + offset, buffer.count - offset)
+                    if written < 0 { if errno == EINTR { continue }; failed = true; return }
+                    offset += written
+                }
+            }
+            if close(fd) != 0 { failed = true }
+            if failed { unlink(destination.path); throw FileMutationFailure(.io) }
+            return destination
+        }
+    }
     public func rename(_ source: URL, to name: String) async throws -> URL {
         guard Self.validName(name) else { throw FileMutationFailure(.invalidName) }
         return try await run {

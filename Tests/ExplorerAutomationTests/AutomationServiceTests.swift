@@ -305,6 +305,68 @@ final class AutomationServiceTests: XCTestCase, @unchecked Sendable {
         let listings = await f.call("connections.list")
         XCTAssertFalse(listings.result?["connections"]?.arrayValue?.contains(where: { $0["id"]?.stringValue == id }) ?? true)
     }
+    /// A protected folder under a granted root: open, it is a folder like any other; locked, it is
+    /// not there; its package is never reached, locked or open.
+    func testProtectedFolderIsReachedOnlyWhileOpenAndNeverThroughItsPackage() async throws {
+        let f = try await fixture()
+        let fm = FileManager.default
+        let vaults = SecureFolderService(directory: f.root.appendingPathComponent("vault-settings"))
+        let folder = f.allowed.appendingPathComponent("Contas", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("saldo".utf8).write(to: folder.appendingPathComponent("saldo.txt"))
+        try await vaults.configureMasterPassword(current: nil, new: "mestra")
+        let package = try await vaults.protect(folder, password: "senha", masterPassword: "mestra")
+        // Runs before the fixture is removed: nothing is deleted with a volume still mounted in it.
+        addTeardownBlock { try? await vaults.lockAll() }
+        func list(_ url: URL) async -> AutomationResponse { await f.call("locations.list", ["url": .string(url.absoluteString)]) }
+        func names(_ response: AutomationResponse) -> [String] {
+            response.result?["entries"]?.arrayValue?.compactMap { $0["name"]?.stringValue } ?? []
+        }
+        func assertPackageUnreachable(file: StaticString = #filePath, line: UInt = #line) async {
+            for url in [package, package.appendingPathComponent("contents.sparsebundle"), package.appendingPathComponent("credentials.json")] {
+                let listed = await list(url); XCTAssertEqual(listed.error, "forbidden", file: file, line: line)
+                let copied = await f.plan(url); XCTAssertEqual(copied.error, "forbidden", file: file, line: line)
+                let deleted = await f.call("deletions.plan", ["sources": .array([.string(url.absoluteString)])])
+                XCTAssertEqual(deleted.error, "forbidden", file: file, line: line)
+            }
+            let into = await f.call("transfers.plan", ["sources": .array([.string(f.source.absoluteString)]), "destination": .string(package.absoluteString)])
+            XCTAssertEqual(into.error, "forbidden", file: file, line: line)
+            let parent = names(await list(f.allowed))
+            XCTAssertFalse(parent.contains(package.lastPathComponent), file: file, line: line)
+        }
+
+        // Locked: the folder answers as a folder that does not exist.
+        let missing = await list(f.allowed.appendingPathComponent("Nunca existiu", isDirectory: true))
+        XCTAssertFalse(missing.ok)
+        var locked = await list(folder)
+        XCTAssertFalse(locked.ok); XCTAssertEqual(locked.error, missing.error)
+        var parent = names(await list(f.allowed))
+        XCTAssertFalse(parent.contains("Contas"))
+        await assertPackageUnreachable()
+
+        // Open: read and written under the grant that covers it.
+        let opened = try await vaults.unlock(package, password: "senha")
+        XCTAssertEqual(opened.path, folder.path)
+        let inside = names(await list(folder))
+        XCTAssertEqual(inside, ["saldo.txt"])
+        parent = names(await list(f.allowed))
+        XCTAssertTrue(parent.contains("Contas"))
+        let planned = await f.call("transfers.plan", ["sources": .array([.string(f.source.absoluteString)]), "destination": .string(folder.absoluteString)])
+        let started = await f.start(try value(planned, "planID"), key: "into-protected")
+        let job = try value(started, "id")
+        let result = try await terminal(f, jobID: job)
+        XCTAssertEqual(result["state"], .string("succeeded"))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(f.source.lastPathComponent)), Data("original fixture".utf8))
+        await assertPackageUnreachable()
+
+        // Locked again: gone, with what was written kept inside.
+        _ = try await vaults.lock(package)
+        locked = await list(folder)
+        XCTAssertFalse(locked.ok); XCTAssertEqual(locked.error, missing.error)
+        _ = try await vaults.unlock(package, password: "senha")
+        XCTAssertTrue(fm.fileExists(atPath: folder.appendingPathComponent(f.source.lastPathComponent).path))
+        _ = try await vaults.lock(package)
+    }
     func testDeletionUsesInjectedTrashAndSingleUsePlan() async throws {
         let f = try await fixture()
         let prepared = await f.call("deletions.plan", ["sources": .array([.string(f.source.absoluteString)])])

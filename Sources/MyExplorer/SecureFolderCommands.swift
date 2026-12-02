@@ -4,20 +4,27 @@ import CryptoKit
 import ExplorerCore
 #if APP_STORE
 /// The App Store build has no protected folders (docs/APP-STORE.md): the disk images they are
-/// made of need hdiutil, out of the sandbox's reach. A protected folder shows as an ordinary,
-/// closed folder; opening it says that it opens in the version from the website.
+/// made of need hdiutil, out of the sandbox's reach. A protected folder shows as its one locked
+/// row; opening it says that it opens in the version from the website.
 @MainActor
 final class SecureFolderCommands: NSObject {
     var onUnlock: ((URL) -> Void)?
     var onConceal: (([URL]) -> Void)?
     var onChange: (() -> Void)?
+    var onRename: ((_ from: URL, _ to: URL) -> Void)?
 
     func observeSession() {}
     func addCommands(to menu: NSMenu) {}
     func isUnlocked(_ vault: URL) -> Bool { false }
-    func isInsideUnlockedVault(_ url: URL) -> Bool { false }
-    func sessionURL(_ url: URL) -> URL { url }
+    func sessionPlace(_ url: URL) -> (url: URL, selection: String?) { (url, nil) }
     func lockForExit() async -> Bool { true }
+    func lockedPlace(_ url: URL) -> (vault: URL, rest: String)? { nil }
+    func open(_ vault: URL, in window: NSWindow?, then: @escaping (URL) -> Void, otherwise: @escaping () -> Void = {}) {
+        unlock(vault)
+        otherwise()
+    }
+    func rename(_ vault: URL, to name: String) {}
+    func lock(_ vault: URL) {}
 
     func unlock(_ vault: URL) {
         let alert = NSAlert()
@@ -60,12 +67,19 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
     var onUnlock: ((URL) -> Void)?
     var onConceal: (([URL]) -> Void)?
     var onChange: (() -> Void)?
+    /// An open folder took a new name (its package with it): the tabs inside follow.
+    var onRename: ((_ from: URL, _ to: URL) -> Void)?
     private let service: SecureFolderService
+    /// The folders this app opened: each package and the folder it is open as, beside it.
     private var mounts: [URL: URL] = [:]
+    /// The packages the app knows of, to tell an address inside a locked folder without the disk.
+    private var known: [URL] = []
     private var operation: Task<Void, Never>?
     private var generation = 0
     private var locking = 0
     private weak var promptWindow: NSWindow?
+    /// The password sheet on a window, to take it down when the folders are locked meanwhile.
+    private var promptSheet: (parent: NSWindow, sheet: NSWindow)?
     /// "I forgot the master password" was pressed in a prompt: the flow starts once that operation ends.
     private var forgotRequested = false
     /// Smoke test only: answers every question (its title, the fields asked, the buttons) with the
@@ -74,6 +88,12 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
     /// Smoke test only: the folders a search would find, instead of Spotlight.
     var searchForSmoke: [URL]?
     var messagesForSmoke: [String] = []
+    /// The time with no key or click in the app (Options › General). The clock only has to go
+    /// forward; a smoke run puts its own in.
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    private lazy var idle = SecureFolderIdleLock(now: clock())
+    private var activityMonitor: Any?
+    private var idleTimer: Timer?
 
     init(service: SecureFolderService = .shared) {
         self.service = service
@@ -81,13 +101,39 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
     }
 
     func observeSession() {
-        lockAll() // Recover mounts left behind by a previous process.
+        lockAll(reason: .launch) // Recover mounts and mount points left behind by a previous process.
+        observeActivity()
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(sessionLocked),
             name: Notification.Name("com.apple.screenIsLocked"), object: nil)
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification] {
             center.addObserver(self, selector: #selector(sessionLocked), name: name, object: nil)
         }
+    }
+
+    /// Notes every key and click of the app, and looks every few seconds whether the open
+    /// folders have been left alone for the time chosen in Options.
+    func observeActivity() {
+        guard activityMonitor == nil else { return }
+        activityMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated { self?.noteActivity() }
+            return event
+        }
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkIdle() } }
+        timer.tolerance = 5
+        RunLoop.main.add(timer, forMode: .common)
+        idleTimer = timer
+    }
+
+    func noteActivity() { idle.noteActivity(at: clock()) }
+    /// When the last key or click was noted, on `clock`.
+    var lastActivity: TimeInterval { idle.lastActivity }
+
+    /// Locks every open folder once the chosen time went by with no key or click.
+    func checkIdle() {
+        guard !mounts.isEmpty, locking == 0,
+              idle.isDue(at: clock(), minutes: ExplorerStyle.browserPreferences.idleLockMinutes) else { return }
+        lockAll(reason: .idle)
     }
 
     func addCommands(to menu: NSMenu) {
@@ -156,36 +202,110 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
             guard generation == expected else { return }
             _ = try await service.protect(url, password: folderPassword, masterPassword: newMaster ?? values[0])
             onConceal?([url])
+            await refreshKnown()
             onChange?()
         }
     }
 
+    /// From the File menu: the folder opens in the window in front.
     func unlock(_ vault: URL) {
+        open(vault, in: NSApp.keyWindow ?? NSApp.mainWindow) { [weak self] in self?.onUnlock?($0) }
+    }
+
+    /// Opens a protected folder for a window and hands over the folder it is open as, beside its
+    /// package. Open already, nothing is asked; locked, the password is asked on a sheet of the
+    /// window. `otherwise` is called when the folder was not opened (cancelled, refused, an error).
+    func open(_ vault: URL, in window: NSWindow?, then: @escaping (URL) -> Void, otherwise: @escaping () -> Void = {}) {
+        if let mount = SecureFolderMounts.shared.mountPoint(ofVault: vault), locking == 0 { then(mount); return }
+        guard operation == nil, locking == 0 else { NSSound.beep(); otherwise(); return }
         run { [self] expected in
+            var entered = false
+            defer { if !entered { otherwise() } }
             guard SecureFolderService.isVault(vault) else { message("vault.select"); return }
-            guard let passwords = prompt("vault.unlock", ["vault.either"], detail: vault.lastPathComponent) else { return }
-            let mount = try await service.unlock(vault, password: passwords[0])
+            let name = SecureFolderService.folderName(ofVault: vault)
+            var opened: URL?
+            // The fingerprint first, for a folder whose key is kept for it. Cancelled, refused or
+            // no longer opening the folder, the password is asked.
+            if let key = await service.touchIDKey(for: vault, reason: L10n.format("vault.touch_id.reason", name)) {
+                guard expected == generation else { return }
+                opened = try await service.unlock(vault, with: key)
+            }
+            if opened == nil {
+                guard expected == generation else { return }
+                let kept = service.offersTouchID ? await service.keepsTouchID(vault) : nil
+                guard let answer = await askToOpen(name, touchID: kept, in: window), expected == generation else { return }
+                opened = try await service.unlock(vault, password: answer.password, touchID: answer.touchID)
+            }
+            guard let mount = opened else { return }
             mounts[vault.standardizedFileURL] = mount
-            if expected == generation { onUnlock?(mount) }
+            noteActivity()
+            await refreshKnown()
+            onChange?()
+            if expected == generation { entered = true; then(mount) }
         }
     }
 
-    func isUnlocked(_ vault: URL) -> Bool {
-        mounts[vault.standardizedFileURL] != nil
+    func isUnlocked(_ vault: URL) -> Bool { openKey(vault) != nil }
+
+    /// The package as this app noted it when it opened the folder, whichever path names it now.
+    private func openKey(_ vault: URL) -> URL? {
+        let key = vault.standardizedFileURL
+        if mounts[key] != nil { return key }
+        let resolved = key.resolvingSymlinksInPath().path
+        return mounts.keys.first { $0.resolvingSymlinksInPath().path == resolved }
     }
 
-    /// Whether the folder is the open volume of a protected folder, or inside one.
-    func isInsideUnlockedVault(_ url: URL) -> Bool {
-        mounts.values.contains { Self.contains(url, in: $0) }
+    /// The locked protected folder that an address leads into (`Parent/Name/…` while only
+    /// `Parent/Name.myexplorervault` exists), among the folders the app knows of, and the rest of
+    /// the address inside it. No disk access: the caller checks that nothing else has the folder's name.
+    func lockedPlace(_ url: URL) -> (vault: URL, rest: String)? {
+        guard url.isFileURL else { return nil }
+        // A favorite is kept by its resolved path (/private/tmp), a folder maybe as it was typed (/tmp).
+        func plain(_ url: URL) -> String { SecureFolderMounts.plain(url.standardizedFileURL.path) }
+        let path = plain(url)
+        for vault in known where SecureFolderMounts.shared.mountPoint(ofVault: vault) == nil {
+            let folder = plain(vault.deletingPathExtension())
+            if path == folder || path.hasPrefix(folder + "/") { return (vault, String(path.dropFirst(folder.count))) }
+        }
+        return nil
+    }
+
+    private func refreshKnown() async {
+        known = await service.knownFolders().filter { $0.binding != .missing }.map(\.url.standardizedFileURL)
+    }
+
+    /// Renames an open folder: its mount point and its package together.
+    func rename(_ vault: URL, to name: String) {
+        run { [self] _ in
+            guard let key = openKey(vault), let old = mounts[key] else { return }
+            let renamed = try await service.rename(vault, to: name)
+            mounts.removeValue(forKey: key)
+            mounts[renamed.vault.standardizedFileURL] = renamed.folder
+            await refreshKnown()
+            onRename?(old, renamed.folder)
+            onChange?()
+        }
     }
 
     func lock(_ vault: URL) {
         run { [self] _ in
-            let key = vault.standardizedFileURL
-            guard let mount = mounts[key] else { return }
+            guard let key = openKey(vault), let opened = mounts[key] else { return }
+            // Renamed from outside the app while open, it is where the mount table says.
+            let mount = SecureFolderMounts.shared.mountPoint(ofVault: key) ?? opened
             onConceal?([mount])
-            try await service.lock(vault)
+            do {
+                do { try await service.lock(vault) }
+                catch SecureFolderDiskError.inUse(let folder) {
+                    // The tabs have left already; kept open, the folder stays listed as open.
+                    guard confirmForce(folder) else { onChange?(); return }
+                    try await service.lock(vault, force: true)
+                }
+            } catch {
+                onChange?()
+                throw error
+            }
             mounts.removeValue(forKey: key)
+            await refreshKnown()
             onChange?()
         }
     }
@@ -231,15 +351,25 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         return password
     }
 
-    private func prompt(_ title: String, _ keys: [String], detail: String = "") -> [String]? {
-        // Where the master password is asked, there is a way out for one forgotten.
-        let offersForgot = keys.contains { ["vault.master", "vault.current", "vault.either"].contains($0) }
-        if let answer = answerForSmoke {
-            let buttons = ["dialog.confirm", "dialog.cancel"] + (offersForgot ? ["vault.forgot"] : [])
-            let (button, values) = answer(title, keys, buttons)
-            if button == 2, offersForgot { forgotRequested = true; return nil }
-            return button == 0 ? values : nil
-        }
+    private struct PasswordForm {
+        let alert: NSAlert
+        let fields: [NSSecureTextField]
+        let validation: PasswordConfirmation?
+        let offersForgot: Bool
+        /// "Open with Touch ID", in the question that opens a folder on a Mac with fingerprints.
+        var touchID: NSButton?
+    }
+
+    /// The answer of the smoke test to a password question, when it answers them.
+    private func smokeAnswer(_ title: String, _ keys: [String], offersForgot: Bool) -> [String]?? {
+        guard let answer = answerForSmoke else { return nil }
+        let buttons = ["dialog.confirm", "dialog.cancel"] + (offersForgot ? ["vault.forgot"] : [])
+        let (button, values) = answer(title, keys, buttons)
+        if button == 2, offersForgot { forgotRequested = true; return .some(nil) }
+        return .some(button == 0 ? values : nil)
+    }
+
+    private func passwordForm(_ title: String, _ keys: [String], detail: String, offersForgot: Bool, touchID: Bool? = nil) -> PasswordForm {
         let alert = NSAlert()
         alert.messageText = L10n.text(title)
         alert.informativeText = detail
@@ -257,6 +387,16 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         var y = padding
         let validation = keys.last == "vault.confirm"
             ? PasswordConfirmation(password: fields[fields.count - 2], confirmation: fields[fields.count - 1]) : nil
+        var box: NSButton?
+        if let touchID {
+            let button = NSButton(checkboxWithTitle: L10n.text("vault.touch_id"), target: nil, action: nil)
+            button.state = touchID ? .on : .off
+            button.setAccessibilityIdentifier("vault.touchID")
+            button.frame = NSRect(x: padding, y: y, width: width, height: ceil(button.intrinsicContentSize.height))
+            form.addSubview(button)
+            y = button.frame.maxY + 12
+            box = button
+        }
         if let hint = validation?.hint {
             hint.preferredMaxLayoutWidth = width
             hint.frame = NSRect(x: padding, y: y, width: width, height: ceil(hint.intrinsicContentSize.height))
@@ -285,10 +425,51 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         alert.addButton(withTitle: L10n.text("dialog.cancel"))
         if offersForgot { alert.addButton(withTitle: L10n.text("vault.forgot")) }
         alert.window.initialFirstResponder = fields.first
-        let response = withExtendedLifetime(validation, { runModal(alert) })
+        return PasswordForm(alert: alert, fields: fields, validation: validation, offersForgot: offersForgot, touchID: box)
+    }
+
+    private func prompt(_ title: String, _ keys: [String], detail: String = "") -> [String]? {
+        // Where the master password is asked, there is a way out for one forgotten.
+        let offersForgot = keys.contains { ["vault.master", "vault.current", "vault.either"].contains($0) }
+        if let answered = smokeAnswer(title, keys, offersForgot: offersForgot) { return answered }
+        let form = passwordForm(title, keys, detail: detail, offersForgot: offersForgot)
+        let response = withExtendedLifetime(form.validation, { runModal(form.alert) })
         if response == .alertThirdButtonReturn, offersForgot { forgotRequested = true; return nil }
         guard response == .alertFirstButtonReturn else { return nil }
-        return fields.map(\.stringValue)
+        return form.fields.map(\.stringValue)
+    }
+
+    /// The password of a folder being opened, on a sheet of the window it opens in (app-modal when
+    /// there is no window to hang it on). `touchID`: whether the "Open with Touch ID" box starts
+    /// checked, nil on a Mac (or in a build) where a fingerprint cannot open folders: no box then.
+    private func askToOpen(_ name: String, touchID: Bool?, in window: NSWindow?) async -> (password: String, touchID: Bool?)? {
+        if let answer = answerForSmoke {
+            // The box is one more field for the smoke test, answered "on" or "off".
+            let (button, values) = answer("vault.unlock", ["vault.either"] + (touchID == nil ? [] : ["vault.touch_id"]),
+                                          ["dialog.confirm", "dialog.cancel", "vault.forgot"])
+            if button == 2 { forgotRequested = true; return nil }
+            guard button == 0, let password = values.first else { return nil }
+            let box = touchID.map { kept in values.count > 1 && ["on", "off"].contains(values[1]) ? values[1] == "on" : kept }
+            return (password, box)
+        }
+        let form = passwordForm("vault.unlock", ["vault.either"], detail: name, offersForgot: true, touchID: touchID)
+        let response: NSApplication.ModalResponse
+        if let window, window.isVisible, window.attachedSheet == nil {
+            promptSheet = (window, form.alert.window)
+            response = await form.alert.beginSheetModal(for: window)
+            promptSheet = nil
+        } else {
+            response = runModal(form.alert)
+        }
+        if response == .alertThirdButtonReturn { forgotRequested = true; return nil }
+        guard response == .alertFirstButtonReturn else { return nil }
+        return (form.fields[0].stringValue, form.touchID.map { $0.state == .on })
+    }
+
+    /// Another app has a file of the folder open: whether to lock it all the same.
+    private func confirmForce(_ folder: URL) -> Bool {
+        choose("vault.in_use.title", detail: L10n.format("vault.in_use.detail", folder.lastPathComponent) + "\n\n" + L10n.text("vault.in_use.loss"),
+               buttons: ["vault.in_use.force", "dialog.cancel"], style: .warning) == 0
     }
 
     /// A question with buttons only; the index of the button pressed.
@@ -424,6 +605,13 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
             case .verificationFailed: detail = L10n.text("vault.verification")
             case .diskUtilityFailed(let code): detail = L10n.format("vault.utility", String(code))
             case .recoveryRequired(let url): detail = L10n.format("vault.recovery", url.path)
+            case .nameTaken(let url): detail = L10n.format("vault.name_taken", url.lastPathComponent)
+            case .mountPointDenied(let url): detail = L10n.format("vault.place_denied", url.lastPathComponent, url.deletingLastPathComponent().path)
+            case .attachFailed(let url, let code): detail = L10n.format("vault.attach_failed", url.lastPathComponent, String(code))
+            case .inUse(let url): detail = L10n.format("vault.in_use.detail", url.lastPathComponent)
+            case .ancestorMoved(let now, let opened):
+                let moved = SecureFolderMounts.movedAncestor(from: opened, to: now)
+                detail = L10n.format("vault.ancestor_moved", now.lastPathComponent, moved?.now.lastPathComponent ?? "", moved?.was.path ?? opened.deletingLastPathComponent().path)
             }
         default:
             detail = error.localizedDescription
@@ -431,21 +619,34 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         message("vault.error", detail: detail)
     }
 
-    func sessionURL(_ url: URL) -> URL {
-        mounts.first(where: { Self.contains(url, in: $0.value) })?.key.deletingLastPathComponent() ?? url
+    /// What is saved for a tab at `url`, for the next launch: a place inside an open protected
+    /// folder is saved as the folder above it, with the protected folder (locked by then) selected.
+    func sessionPlace(_ url: URL) -> (url: URL, selection: String?) {
+        guard let package = mounts.first(where: { Self.contains(url, in: SecureFolderMounts.shared.mountPoint(ofVault: $0.key) ?? $0.value) })?.key else {
+            return (url, nil)
+        }
+        return (package.deletingLastPathComponent(), package.lastPathComponent)
     }
 
-    @objc private func sessionLocked(_ sender: Notification) { lockAll() }
-    @objc private func lockOpened(_ sender: Any?) { lockAll() }
+    @objc private func sessionLocked(_ sender: Notification) {
+        let reason: SecureFolderLockReason = sender.name == NSWorkspace.willSleepNotification ? .sleep
+            : sender.name == NSWorkspace.sessionDidResignActiveNotification ? .userSwitched : .screenLocked
+        lockAll(reason: reason)
+    }
+    @objc private func lockOpened(_ sender: Any?) { lockAll(reason: .manual) }
 
-    func lockAll() {
+    /// Locks every open folder. The reason decides what happens to one that another app still
+    /// has a file open in: asked by the person, it is said and they decide; with the screen
+    /// locked, the Mac going to sleep, another user coming in, the idle time over or the app
+    /// quitting, it is locked all the same.
+    func lockAll(reason: SecureFolderLockReason = .manual) {
         invalidate()
-        Task { _ = await finishLock() }
+        Task { _ = await finishLock(reason) }
     }
 
     func lockForExit() async -> Bool {
         invalidate()
-        return await finishLock()
+        return await finishLock(.quit)
     }
 
     private func invalidate() {
@@ -453,31 +654,45 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         operation?.cancel()
         locking += 1
         if let window = promptWindow, NSApp.modalWindow === window { NSApp.abortModal() }
-        if !mounts.isEmpty { onConceal?(Array(mounts.values)) }
+        if let asking = promptSheet { asking.parent.endSheet(asking.sheet, returnCode: .abort) }
+        if !mounts.isEmpty { onConceal?(mounts.map { SecureFolderMounts.shared.mountPoint(ofVault: $0.key) ?? $0.value }) }
     }
 
-    private func finishLock() async -> Bool {
+    private func finishLock(_ reason: SecureFolderLockReason) async -> Bool {
         defer { locking -= 1 }
         await operation?.value
-        do {
-            try await service.lockAll()
-            mounts.removeAll()
-            onChange?()
-            return true
-        } catch {
-            report(error)
-            return false
+        var force = reason.forcesWithoutAsking
+        while true {
+            do {
+                try await service.lockAll(force: force)
+                mounts.removeAll()
+                await refreshKnown()
+                onChange?()
+                return true
+            } catch {
+                // What could not be unmounted stays open, and stays listed as such.
+                mounts = mounts.filter { SecureFolderMounts.shared.mountPoint(ofVault: $0.key) != nil }
+                onChange?()
+                if !force, case SecureFolderDiskError.inUse(let folder) = error {
+                    guard confirmForce(folder) else { return false }
+                    force = true
+                    continue
+                }
+                report(error)
+                return false
+            }
         }
     }
 }
 #endif
 
 extension SecureFolderCommands {
-    nonisolated static func contains(_ url: URL, in root: URL) -> Bool {
+    nonisolated static func contains(_ url: URL, in root: URL, resolving: Bool = true) -> Bool {
         guard url.isFileURL else { return false }
         let path = url.standardizedFileURL.path
         let prefix = root.standardizedFileURL.path
         if path == prefix || path.hasPrefix(prefix + "/") { return true }
+        guard resolving else { return false }
         // Sessions retain the path entered by the user, including symbolic links.
         // Compare filesystem identities while the volume is still mounted.
         var relation: FileManager.URLRelationship = .other

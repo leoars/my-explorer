@@ -30,6 +30,7 @@ extension Localization {
 
     private func baseKind(_ entry: FileEntry) -> String {
         if entry.isSymbolicLink { return text("kind.symbolic_link") }
+        if entry.secureFolderURL != nil, entry.isDirectory { return text(entry.isOpenSecureFolder ? "kind.secure_folder_open" : "kind.secure_folder") }
         if entry.canNavigate { return text("kind.folder") }
         if entry.isPackage { return text(entry.url.pathExtension.lowercased() == "app" ? "kind.application" : "kind.package") }
         if entry.url.pathExtension.isEmpty { return text("kind.file") }

@@ -62,7 +62,7 @@ public enum ICloudAvailability: String, Sendable {
         fresh.removeAllCachedResourceValues()
         let values = try fresh.resourceValues(forKeys: keys.union([.isUbiquitousItemKey, .isSymbolicLinkKey, .isDirectoryKey]))
         guard values.isUbiquitousItem == true, values.isSymbolicLink != true,
-              !LocalTransferRecovery.isProtected(url), !SecureFolderService.isVault(url), !SecureFolderService.isSessionURL(url) else { throw CocoaError(.fileWriteNoPermission) }
+              !LocalTransferRecovery.isProtected(url), !SecureFolderService.isVault(url), !SecureFolderService.isInsideOpenFolder(url) else { throw CocoaError(.fileWriteNoPermission) }
         switch operation {
         case .download: try FileManager.default.startDownloadingUbiquitousItem(at: url)
         case .removeDownload:

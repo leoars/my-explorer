@@ -141,8 +141,11 @@ final class FileSearchController: DialogWindowController, NSTableViewDataSource,
     @objc private func run() {
         stop()
         replaceRows([])
-        let criteria = spec()
+        var criteria = spec()
         guard criteria.hasCriteria else { status.stringValue = L10n.text("search.criteria"); return }
+        // Spotlight keeps no index of a protected folder's volume: inside an open one, "this
+        // folder" is walked instead (names, extensions, tags and dates; not the text of the files).
+        if criteria.scope == .folder, criteria.content.isEmpty, SecureFolderService.isInsideOpenFolder(folder) { criteria.scope = .walkFolder }
         active = criteria
         saveButton.isEnabled = true
         cancelButton.isEnabled = true

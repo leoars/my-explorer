@@ -48,6 +48,9 @@ actor PreviewImageLoader {
         self.fileAccess = fileAccess
     }
     private let maximumCost = 32 * 1024 * 1024
+
+    /// Protected folders are being locked: nothing decoded from them stays in memory.
+    func removeAll() { cache.removeAll(); cacheCost = 0 }
     private(set) var decodeCount = 0
 
     /// A Markdown file that `prepare` passed to Quick Look is read and parsed here instead, outside
@@ -69,8 +72,7 @@ actor PreviewImageLoader {
         case .unavailable: return .unavailable
         }
         guard !Task.isCancelled else { return .unavailable }
-        let sensitive = SecureFolderService.isSessionURL(url)
-        guard image else { return sensitive ? .unavailable : .quickLook(url) }
+        guard image else { return .quickLook(url) }
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return .unavailable }
         let edge = min(1600, max(320, maximumEdge))
@@ -98,7 +100,7 @@ actor PreviewImageLoader {
                   !Task.isCancelled else { return .unavailable }
             let thumbnail = PreviewThumbnail(image: decoded)
             let cost = decoded.bytesPerRow * decoded.height
-            if !sensitive && cost <= maximumCost {
+            if cost <= maximumCost {
                 while cacheCost + cost > maximumCost || cache.count >= 32 {
                     cacheCost -= cache.removeFirst().cost
                 }

@@ -490,6 +490,12 @@ public struct SharedFileOperations: Sendable {
             return try await FileMutationService().newFolder(in: url, name: name)
         }
     }
+    /// New › Text file, PNG image...: a file on this Mac, never replacing one.
+    public func newFile(in url: URL, name: String, contents: Data) async throws -> URL {
+        try await gate(OperationScope(writing: [url.appendingPathComponent(name)])) {
+            try await FileMutationService().newFile(in: url, name: name, contents: contents)
+        }
+    }
     /// Escape while naming a folder New Folder just made: it is removed only while still empty
     /// (rmdir never removes contents). Anything put in it meanwhile keeps it.
     public func removeNewFolder(_ url: URL) async throws {

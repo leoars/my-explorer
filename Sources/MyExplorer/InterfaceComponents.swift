@@ -363,7 +363,7 @@ final class ExplorerTableView: NSTableView, @preconcurrency NSServicesMenuReques
     /// What the selection offers to the Services menu; the grid of the other view modes shares it.
     static func serviceURLs(_ selection: (() -> [URL])?) -> [URL] {
         guard let urls = selection?(), !urls.isEmpty, urls.allSatisfy({
-            $0.isFileURL && !SecureFolderService.isSessionURL($0) && !LocalTransferRecovery.isProtected($0)
+            $0.isFileURL && !LocalTransferRecovery.isProtected($0)
         }) else { return [] }
         return urls
     }

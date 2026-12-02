@@ -265,10 +265,8 @@ final class MarkdownPreviewView: NSView, NSTextViewDelegate {
         var budget = decodedImageBudget
         for url in urls {
             if Task.isCancelled { break }
-            // A picture inside an unlocked secure folder stays there; one only in iCloud is not downloaded.
-            guard !SecureFolderService.isSessionURL(url),
-                  case .available(let resolved) = MediaFileAccess.availability(of: url),
-                  !SecureFolderService.isSessionURL(resolved) else { continue }
+            // A picture that is only in iCloud is not downloaded.
+            guard case .available(let resolved) = MediaFileAccess.availability(of: url) else { continue }
             var info = stat()
             guard lstat(resolved.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, Int64(info.st_size) <= imageFileLimit else { continue }
             autoreleasepool {

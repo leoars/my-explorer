@@ -16,8 +16,7 @@ public struct ItemPermissions: Sendable {
     private static func descriptor(_ url: URL) throws -> Int32 {
         try DirectoryReader.validateLocalURL(url)
         let resolved = url.resolvingSymlinksInPath()
-        guard !LocalTransferRecovery.isProtected(url), !SecureFolderService.isSessionURL(resolved),
-              DirectoryReader.enclosingVault(resolved) == nil else { throw CocoaError(.fileReadNoPermission) }
+        guard !LocalTransferRecovery.isProtected(url), DirectoryReader.enclosingVault(resolved) == nil else { throw CocoaError(.fileReadNoPermission) }
         let fd = open(url.path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         return fd

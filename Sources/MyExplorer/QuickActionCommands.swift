@@ -15,7 +15,7 @@ enum QuickActionCommands {
             })
         }
         if entries.count == 1, let entry = entries.first, entry.url.isFileURL,
-           !entry.isAlias, !entry.isDirectory, !entry.isSymbolicLink, !SecureFolderService.isSessionURL(entry.url),
+           !entry.isAlias, !entry.isDirectory, !entry.isSymbolicLink,
            let type = UTType(filenameExtension: entry.url.pathExtension), type == .pdf || type.conforms(to: .image),
            let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") {
             menu.addItem(CommandItem(title: L10n.text("quick.markup")) { [weak window] in

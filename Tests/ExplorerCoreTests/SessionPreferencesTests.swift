@@ -49,6 +49,36 @@ struct SessionPreferencesTests {
         }
     }
 
+    /// A tab that was inside a protected folder is saved as the folder above it, with the
+    /// folder (locked by the next launch) to select there.
+    @Test func selectionOfATabIsOneNameAndStaysWithItsFolder() throws {
+        try isolated { defaults in
+            let preferences = SessionPreferences(defaults: defaults)
+            preferences.setRestoreTabs(true)
+            let parent = URL(fileURLWithPath: "/not-mounted/Pai", isDirectory: true)
+            preferences.remember(tabs: [
+                SessionTabState(url: parent, selection: "Fotos.myexplorervault"),
+                SessionTabState(url: parent, selection: "../outside"),
+                SessionTabState(url: URL(string: "file://user:secret@localhost/x")!, selection: "Fotos.myexplorervault")
+            ], activeIndex: 0)
+            let plan = try #require(preferences.restorationPlan(fallback: fallback, availableConnectionIDs: []))
+            #expect(plan.tabs.map(\.selection) == ["Fotos.myexplorervault", nil, nil])
+            #expect(plan.tabs[0].initialSelection == ["/not-mounted/Pai/Fotos.myexplorervault"])
+            #expect(plan.tabs[1].initialSelection == nil)
+            // The unsafe location went to the fallback, without a selection from another folder.
+            #expect(plan.fallbackReasons[2] == .invalidLocation && plan.tabs[2].url == fallback)
+        }
+        // A snapshot written before selections existed still restores.
+        try isolated { defaults in
+            let preferences = SessionPreferences(defaults: defaults)
+            preferences.setRestoreTabs(true)
+            let old = #"{"version":1,"activeIndex":0,"tabs":[{"location":"file:///not-mounted/Pai/","sortKey":"name","sortAscending":true,"showHidden":false}]}"#
+            defaults.set(Data(old.utf8), forKey: "sessionSnapshot")
+            let plan = try #require(preferences.restorationPlan(fallback: fallback, availableConnectionIDs: []))
+            #expect(plan.tabs.count == 1 && plan.tabs[0].selection == nil && plan.tabs[0].url.path == "/not-mounted/Pai")
+        }
+    }
+
     @Test func roundTripPreservesOrderActiveTabAndPresentation() throws {
         try isolated { defaults in
             let preferences = SessionPreferences(defaults: defaults)

@@ -9,14 +9,33 @@ public enum SecureFolderDiskError: Error, Equatable {
     /// iCloud, iCloud Drive, a CloudStorage folder.
     case synchronizedLocation
     case diskUtilityFailed(Int32), recoveryRequired(URL)
+    /// Opening or renaming: something else already has the folder's name beside its package.
+    case nameTaken(URL)
+    /// Opening: the folder cannot be made where it belongs (no permission in the parent folder).
+    case mountPointDenied(URL)
+    /// Opening: macOS did not mount the image at the folder's place.
+    case attachFailed(URL, Int32)
+    /// Locking: another app has a file of the folder open.
+    case inUse(URL)
+    /// Locking: a folder above the open one was renamed or moved from outside the app, and macOS
+    /// no longer unmounts it. The open folder where it is now, and where it was opened.
+    case ancestorMoved(URL, URL)
 }
 
 /// The caller serializes operations for a vault. All temporary cleartext stays on the
 /// source volume or inside the mounted encrypted image. Password material travels on stdin.
+/// The folder's content is the root of the image's volume, so that the volume mounts as the folder.
 enum SecureFolderDisk {
     private static var fm: FileManager { .default }
     private static let imageName = "contents.sparsebundle"
     private static let credentialsName = "credentials.json"
+    /// What macOS keeps of its own at the root of a volume: no part of the folder's content.
+    private static let volumeItems: Set<String> = [".fseventsd", ".Trashes", ".TemporaryItems", ".Spotlight-V100",
+                                                   ".DocumentRevisions-V100"]
+    /// Images made before the content moved to the root kept it in this folder.
+    static let legacyContentName = "Files"
+    private static let legacyStagingName = ".myexplorer-legacy-files"
+    private static let legacyDoneName = ".myexplorer-root-layout"
 
     private struct Record: Equatable {
         let device: dev_t
@@ -75,8 +94,13 @@ enum SecureFolderDisk {
         try mount(in: stage, secret: secret, at: temporaryMount)
         attached = true
         do {
-            let contents = temporaryMount.appendingPathComponent("Files")
+            let contents = temporaryMount
             try run("/usr/bin/ditto", ["--rsrc", "--extattr", "--acl", folder.path, contents.path], cancellable: true)
+            // ditto fills an existing directory without touching it: the folder's own permissions,
+            // attributes and access list go to the root of the volume, which now stands for it.
+            guard copyfile(folder.path, contents.path, nil, copyfile_flags_t(COPYFILE_STAT | COPYFILE_ACL | COPYFILE_XATTR)) == 0 else {
+                throw SecureFolderDiskError.verificationFailed
+            }
             try unmount(temporaryMount)
             attached = false
             // Read back from the closed and reopened image before touching the source.
@@ -191,18 +215,114 @@ enum SecureFolderDisk {
         }
     }
 
-    static func mount(in directory: URL, secret: Data, at mount: URL) throws {
-        try fm.createDirectory(at: mount, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-owners", "on",
-            "-mountpoint", mount.path, "-stdinpass", directory.appendingPathComponent(imageName).path], secret: secret)
+    /// `mount` is an empty directory the caller made: nothing is ever mounted over content.
+    /// Returns whether the volume had to be mounted by hand (`mountByHand`).
+    @discardableResult
+    static func mount(in directory: URL, secret: Data, at mount: URL) throws -> Bool {
+        guard try fileStat(mount).st_mode & S_IFMT == S_IFDIR, try fm.contentsOfDirectory(atPath: mount.path).isEmpty else {
+            throw SecureFolderDiskError.nameTaken(mount)
+        }
+        let image = directory.appendingPathComponent(imageName).path
+        do {
+            try run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-owners", "on",
+                "-mountpoint", mount.path, "-stdinpass", image], secret: secret)
+            return false
+        } catch SecureFolderDiskError.diskUtilityFailed(let code) {
+            // On a disk that keeps no owners (exFAT, FAT) hdiutil is refused the mount point
+            // ("Permission denied"), while the volume mounts there when asked directly.
+            do { try mountByHand(image: image, secret: secret, at: mount) }
+            catch { throw SecureFolderDiskError.diskUtilityFailed(code) }
+            return true
+        }
     }
 
-    static func unmount(_ mount: URL) throws {
-        try run("/usr/bin/hdiutil", ["detach", "-quiet", mount.path])
+    /// Attaches the image without mounting it, then mounts its volume on `mount` with the mount
+    /// tool of its file system. Nothing stays attached when the mount fails.
+    private static func mountByHand(image: String, secret: Data, at mount: URL) throws {
+        let listing = try run("/usr/bin/hdiutil", ["attach", "-nomount", "-plist", "-stdinpass", image], secret: secret, capturing: true)
+        let entities = ((try? PropertyListSerialization.propertyList(from: listing, format: nil)) as? [String: Any])?["system-entities"] as? [[String: Any]] ?? []
+        let devices = entities.compactMap { $0["dev-entry"] as? String }
+        // Images are made with APFS; an HFS+ one would mount the same way.
+        let volume = entities.first { ["apfs", "hfs"].contains($0["volume-kind"] as? String ?? "") }
+        do {
+            guard let kind = volume?["volume-kind"] as? String, let device = volume?["dev-entry"] as? String else {
+                throw SecureFolderDiskError.diskUtilityFailed(0)
+            }
+            try run("/sbin/mount", ["-t", kind, "-o", "nobrowse,owners", device, mount.path])
+        } catch {
+            if let disk = devices.first { try? run("/usr/bin/hdiutil", ["detach", "-quiet", disk]) }
+            throw error
+        }
+    }
+
+    /// Unmounts the volume at `mount` and detaches its image. In use by another app it throws
+    /// `inUse`, unless `force`: then it is unmounted all the same, and what that app had not saved
+    /// may be lost. `recorded` is where the folder was opened: with a folder above it renamed or
+    /// moved since, Disk Arbitration no longer unmounts the volume (16, with -force too), and the
+    /// kernel is asked instead.
+    static func unmount(_ mount: URL, force: Bool = false, openedAt recorded: URL? = nil) throws {
+        let device = deviceNode(mountedAt: mount)
+        let moved = recorded.map { SecureFolderMounts.movedAncestor(from: $0, to: mount) != nil } ?? false
+        var code: Int32 = 0
+        // What the app itself had open inside may take a moment to close.
+        for attempt in 0..<4 {
+            do { try run("/usr/bin/hdiutil", ["detach", "-quiet", mount.path]); return }
+            catch SecureFolderDiskError.diskUtilityFailed(let failure) { code = failure }
+            guard code == 16, !moved, attempt < 3 else { break }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        if device != nil, deviceNode(mountedAt: mount) == nil { return } // Gone meanwhile.
+        func detachImage(force: Bool) { if let device { detach(device: device, force: force) } }
+        if moved {
+            if Darwin.unmount(mount.path, 0) == 0 { detachImage(force: false); return }
+            let busy = errno == EBUSY
+            if force, Darwin.unmount(mount.path, MNT_FORCE) == 0 { detachImage(force: true); return }
+            if busy, !force { throw SecureFolderDiskError.inUse(mount) }
+            throw SecureFolderDiskError.ancestorMoved(mount, recorded ?? mount)
+        }
+        guard force else { throw code == 16 ? SecureFolderDiskError.inUse(mount) : SecureFolderDiskError.diskUtilityFailed(code) }
+        do { try run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.path]) }
+        catch {
+            guard Darwin.unmount(mount.path, MNT_FORCE) == 0 else { throw error }
+            detachImage(force: true)
+        }
+    }
+
+    private static func detach(device: String, force: Bool) {
+        try? run("/usr/bin/hdiutil", ["detach", "-quiet"] + (force ? ["-force"] : []) + [device])
+    }
+
+    /// The device of the volume mounted exactly at `mount` (`/dev/disk5s1`).
+    private static func deviceNode(mountedAt mount: URL) -> String? {
+        var info = statfs()
+        guard statfs(mount.path, &info) == 0 else { return nil }
+        func text<T>(_ field: inout T) -> String {
+            withUnsafePointer(to: &field) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
+        }
+        guard SecureFolderMounts.plain(text(&info.f_mntonname)) == SecureFolderMounts.plain(mount.standardizedFileURL.path) else { return nil }
+        let device = text(&info.f_mntfromname)
+        return device.hasPrefix("/dev/") ? device : nil
+    }
+
+    /// The devices of the package's image, while it is attached (mounted or not).
+    static func attachedDevices(ofImageIn vault: URL) -> [String] {
+        guard let listing = try? run("/usr/bin/hdiutil", ["info", "-plist"], capturing: true),
+              let images = ((try? PropertyListSerialization.propertyList(from: listing, format: nil)) as? [String: Any])?["images"] as? [[String: Any]] else { return [] }
+        let image = SecureFolderMounts.resolved(vault.appendingPathComponent(imageName))
+        return images.filter { ($0["image-path"] as? String).map { SecureFolderMounts.resolved(URL(fileURLWithPath: $0)) } == image }
+            .compactMap { (($0["system-entities"] as? [[String: Any]])?.first)?["dev-entry"] as? String }
+    }
+
+    /// An image mounted by hand may stay attached with its volume unmounted (an interrupted run,
+    /// an unmount from outside the app): it is detached.
+    static func detachLeftover(ofImageIn vault: URL, force: Bool) {
+        for device in attachedDevices(ofImageIn: vault) { detach(device: device, force: force) }
     }
 
     private static func verify(original: URL, copy: URL, initial: [String: Record]) throws {
-        let copied = try inventory(copy)
+        // The copy is the root of a volume: what macOS keeps there is not compared, unless the
+        // folder has an item of that name itself.
+        let copied = try inventory(copy, skippingAtRoot: volumeItems.filter { initial[$0] == nil })
         guard Set(initial.keys) == Set(copied.keys) else { throw SecureFolderDiskError.verificationFailed }
         for (path, record) in initial {
             try Task.checkCancellation()
@@ -316,6 +436,10 @@ enum SecureFolderDisk {
                 throw SecureFolderDiskError.synchronizedLocation
             }
         }
+        // No protected folder inside an open one, nor around it.
+        if SecureFolderService.isInsideOpenFolder(folder) || SecureFolderService.holdsOpenFolder(folder) {
+            throw SecureFolderDiskError.unsupportedLocation
+        }
         // The Desktop and Documents kept by iCloud, or anything else a provider syncs.
         if fm.isUbiquitousItem(at: folder) { throw SecureFolderDiskError.synchronizedLocation }
         let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().pathComponents
@@ -325,12 +449,13 @@ enum SecureFolderDisk {
         }
     }
 
-    private static func inventory(_ root: URL) throws -> [String: Record] {
+    private static func inventory(_ root: URL, skippingAtRoot skipped: Set<String> = []) throws -> [String: Record] {
         var result: [String: Record] = [:]
         let device = try fileStat(root).st_dev
         var pending = [(root, "")]
         while let (url, path) = pending.popLast() {
             try Task.checkCancellation()
+            if skipped.contains(path) { continue }
             let value = try fileStat(url)
             guard value.st_dev == device, value.st_flags & UInt32(SF_DATALESS) == 0 else {
                 throw SecureFolderDiskError.unsupportedLocation
@@ -350,6 +475,55 @@ enum SecureFolderDisk {
             }
         }
         return result
+    }
+
+    // MARK: Images made with the content under "Files"
+
+    /// Moves the content of an image made with it under "Files" to the root of the mounted volume,
+    /// by renames inside the volume. Nothing is copied, deleted or replaced: a name already at the
+    /// root stays, and what could not take its place there ends in a folder at the root. Safe to
+    /// run again after an interruption at any point; `legacyMoveFinished` follows once the package
+    /// says the content is at the root.
+    static func moveLegacyContentToRoot(at mount: URL) throws {
+        let legacy = mount.appendingPathComponent(legacyContentName), staging = mount.appendingPathComponent(legacyStagingName)
+        let done = mount.appendingPathComponent(legacyDoneName)
+        func exists(_ url: URL) -> Bool { var info = stat(); return lstat(url.path, &info) == 0 }
+        if !exists(done) {
+            if !exists(staging) {
+                // The rename is the first step and its own mark: from here "Files" at the root can
+                // only be something the person keeps under that name.
+                if let info = try? fileStat(legacy), info.st_mode & S_IFMT == S_IFDIR { try moveExclusively(legacy, staging) }
+            }
+            if exists(staging) {
+                for name in try fm.contentsOfDirectory(atPath: staging.path) {
+                    try Task.checkCancellation()
+                    let from = staging.appendingPathComponent(name), to = mount.appendingPathComponent(name)
+                    if renameatx_np(AT_FDCWD, from.path, AT_FDCWD, to.path, UInt32(RENAME_EXCL)) != 0, errno != EEXIST {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                }
+                // The folder was the content's own top: the volume's root takes its permissions.
+                if let info = try? fileStat(staging) { _ = chmod(mount.path, info.st_mode & 0o7777) }
+            }
+            let descriptor = open(done.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            _ = fsync(descriptor)
+            close(descriptor)
+        }
+        guard exists(staging), rmdir(staging.path) != 0 else { return }
+        guard errno == ENOTEMPTY else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        // Names the root already had: they stay together, in sight, under the old folder's name.
+        for attempt in 1...1000 {
+            let name = attempt == 1 ? legacyContentName : "\(legacyContentName) \(attempt)"
+            if renameatx_np(AT_FDCWD, staging.path, AT_FDCWD, mount.appendingPathComponent(name).path, UInt32(RENAME_EXCL)) == 0 { return }
+            guard errno == EEXIST || errno == ENOTEMPTY else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        throw SecureFolderDiskError.verificationFailed
+    }
+
+    /// The package now says the content is at the root: the mark inside the image goes.
+    static func legacyMoveFinished(at mount: URL) {
+        _ = unlink(mount.appendingPathComponent(legacyDoneName).path)
     }
 
     private static func fileStat(_ url: URL) throws -> stat {
@@ -376,11 +550,14 @@ enum SecureFolderDisk {
         }
     }
 
-    private static func run(_ executable: String, _ arguments: [String], secret: Data? = nil, cancellable: Bool = false) throws {
+    @discardableResult
+    private static func run(_ executable: String, _ arguments: [String], secret: Data? = nil, cancellable: Bool = false,
+                            capturing: Bool = false) throws -> Data {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: executable)
         task.arguments = arguments
-        task.standardOutput = FileHandle.nullDevice
+        let output = capturing ? Pipe() : nil
+        task.standardOutput = output ?? FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
         let input = Pipe()
         task.standardInput = input
@@ -400,7 +577,10 @@ enum SecureFolderDisk {
                 Thread.sleep(forTimeInterval: 0.1)
             }
         }
+        // Read to the end before waiting: a full pipe would hold the tool back.
+        let captured = output?.fileHandleForReading.readDataToEndOfFile() ?? Data()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { throw SecureFolderDiskError.diskUtilityFailed(task.terminationStatus) }
+        return captured
     }
 }

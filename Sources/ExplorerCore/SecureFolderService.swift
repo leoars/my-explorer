@@ -13,8 +13,12 @@ public actor SecureFolderService {
         catch { return .unsupportedLocation }
     }
 
-    public static let shared = SecureFolderService(directory: FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/MyExplorer/SecureFolders", isDirectory: true))
+    public static let shared: SecureFolderService = {
+        let directory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MyExplorer/SecureFolders", isDirectory: true)
+        return SecureFolderService(directory: directory,
+                                   keys: SecureFolderEnclave(directory: directory.appendingPathComponent("TouchID", isDirectory: true)))
+    }()
 
     private struct MasterSettings: Codable {
         let credential: SecureFolderMasterCredential
@@ -51,11 +55,29 @@ public actor SecureFolderService {
     private let directory: URL
     private let files = FileManager.default
     private struct MountedFolder {
-        let url: URL
+        /// The folder's place with links resolved, and by the path it was opened with.
+        var url: URL
+        var shownURL: URL
         let folderID: UUID
         let imageDevice: dev_t
         let imageInode: ino_t
+        /// The mounted volume: it tells where the folder is now, even renamed from outside the app.
+        let volumeDevice: dev_t
+        let record: UUID
         let lease: MountLease
+        /// Mounted by hand (`SecureFolderDisk.mountByHand`), on a disk where hdiutil is refused.
+        let manual: Bool
+    }
+
+    /// What the app notes, with no secret, of a mount point it made, to clean it up after an
+    /// interrupted run: `MountPoints/<record>.json`, beside the lease that says the run is alive.
+    struct MountRecord: Codable {
+        var vault: String
+        var mountPoint: String
+        /// The mounted volume, once attached; absent while only the empty directory exists.
+        var device: Int32?
+        /// True for a volume mounted by hand.
+        var manual: Bool?
     }
 
     // Keep the lock outside the mountpoint: attachment hides the underlying directory.
@@ -82,7 +104,10 @@ public actor SecureFolderService {
 
     private var mounts: [URL: MountedFolder] = [:]
 
-    package init(directory: URL) { self.directory = directory }
+    /// Where the key of a folder is kept to open it by fingerprint; nil for a service without Touch ID.
+    private let keys: (any SecureFolderKeyStore)?
+
+    package init(directory: URL, keys: (any SecureFolderKeyStore)? = nil) { self.directory = directory; self.keys = keys }
 
     private var settingsURL: URL { directory.appendingPathComponent("master.json") }
     private var previousURL: URL { directory.appendingPathComponent("master.previous.json") }
@@ -96,13 +121,30 @@ public actor SecureFolderService {
         url.isFileURL && url.pathExtension.lowercased() == "myexplorervault"
     }
 
-    public nonisolated static func isSessionURL(_ url: URL) -> Bool {
-        let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/MyExplorer/SecureFolders/Mounts", isDirectory: true)
-            .standardizedFileURL.path
-        let path = url.standardizedFileURL.path
-        return url.isFileURL && (path == root || path.hasPrefix(root + "/"))
+    /// The package an address names or leads into (`…/Name.myexplorervault/rest`), and the rest.
+    public nonisolated static func vault(inPath url: URL) -> (vault: URL, rest: String)? {
+        guard url.isFileURL else { return nil }
+        var item = url.standardizedFileURL
+        let whole = item.path
+        while item.pathComponents.count > 1 {
+            if isVault(item) { return (item, String(whole.dropFirst(item.path.count))) }
+            item.deleteLastPathComponent()
+        }
+        return nil
     }
+
+    /// The name a protected folder shows and opens under: its package's, without the extension.
+    public nonisolated static func folderName(ofVault url: URL) -> String {
+        isVault(url) ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+    }
+
+    /// Whether the place is an open protected folder, or inside one: asked of the folders open in
+    /// this process, with no disk access.
+    public nonisolated static func isInsideOpenFolder(_ url: URL) -> Bool { SecureFolderMounts.shared.contains(url) }
+
+    /// Whether the item is an open protected folder or has one inside. Moving, renaming or deleting
+    /// it would carry the mounted volume along (and macOS then refuses to unmount it): lock first.
+    public nonisolated static func holdsOpenFolder(_ url: URL) -> Bool { SecureFolderMounts.shared.isHeld(by: url) }
 
     private func settings() throws -> MasterSettings {
         try JSONDecoder().decode(MasterSettings.self, from: Data(contentsOf: settingsURL))
@@ -211,6 +253,7 @@ public actor SecureFolderService {
     }
 
     public func forgetFolder(_ id: UUID) throws {
+        keys?.remove(id)
         try saveRegistry(registry().filter { $0.id != id })
         try dropPreviousMasterIfUnused()
     }
@@ -311,19 +354,24 @@ public actor SecureFolderService {
         let config = directory.standardizedFileURL.path
         guard folder.isFileURL, !Self.isVault(folder), path != "/", path != home,
               !home.hasPrefix(path + "/"), !config.hasPrefix(path + "/"), path != config,
-              !path.hasPrefix(config + "/") else { throw CocoaError(.fileWriteNoPermission) }
+              !path.hasPrefix(config + "/"), !Self.isInsideOpenFolder(folder), !Self.holdsOpenFolder(folder)
+        else { throw CocoaError(.fileWriteNoPermission) }
         let key = try recoveryKey(masterPassword)
         let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         let credentials = try SecureFolderCredentials(id: UUID(), secret: secret, password: password, recoveryKey: key)
-        let (verification, lease) = try newMountDirectory()
-        defer { cleanUnusedMount(verification, lease: lease) }
+        let (verification, lease) = try newPrivateMount()
+        defer { cleanPrivateMount(verification, lease: lease) }
         let vault = try SecureFolderDisk.convert(folder, secret: secret, metadata: JSONEncoder().encode(credentials),
                                                  verificationMount: verification)
         record(vault, id: credentials.id, masterKeyID: SecureFolderMasterCredential.keyID(key), keepingBinding: false)
         return vault
     }
 
-    public func unlock(_ vault: URL, password: String) throws -> URL {
+    /// Opens a protected folder where it always was: the image is mounted on `Parent/Name`, beside
+    /// `Parent/Name.myexplorervault`, and that folder is returned. Asked again while open, it
+    /// answers the same place. `touchID` (the box of the password prompt): true keeps the folder's
+    /// key for its next opening by fingerprint, false forgets it, nil leaves it as it is.
+    public func unlock(_ vault: URL, password: String, touchID: Bool? = nil) throws -> URL {
         let source = vault.resolvingSymlinksInPath().standardizedFileURL
         let credentials = try readCredentials(source)
         let secret: Data
@@ -337,43 +385,207 @@ public actor SecureFolderService {
             // Opened by the master: it is bound to it.
             record(source, id: credentials.id, masterKeyID: SecureFolderMasterCredential.keyID(key), keepingBinding: false)
         }
+        let folder = try mountFolder(source, shownAs: vault, credentials: credentials, secret: secret)
+        // Only once a password has opened the folder.
+        if let touchID, let keys {
+            if touchID, keys.isAvailable { try? keys.store(secret, for: credentials.id) } else { keys.remove(credentials.id) }
+        }
+        return folder
+    }
 
+    // MARK: Touch ID
+
+    /// What is kept is the image's own key, not a password: the password typed may be the
+    /// master's, which opens every folder, or one the person uses elsewhere, while the key opens
+    /// this one image and nothing else. It does not change with the folder's password, so the item
+    /// is removed when that password is reset, when the box is unchecked, when the folder is
+    /// forgotten and when the key no longer opens the image.
+    public struct TouchIDKey: Sendable {
+        fileprivate let id: UUID
+        fileprivate let secret: Data
+    }
+
+    /// Whether this Mac, in this build, can open folders by fingerprint: the box shows only then.
+    public nonisolated var offersTouchID: Bool { keys?.isAvailable == true }
+
+    /// Whether the folder's key is kept for the fingerprint. Nothing is asked.
+    public func keepsTouchID(_ vault: URL) -> Bool {
+        guard let keys, keys.isAvailable, let id = try? readCredentials(vault.resolvingSymlinksInPath().standardizedFileURL).id else { return false }
+        return keys.holds(id)
+    }
+
+    /// Asks for the fingerprint and hands over the folder's key; nil when none is kept, when the
+    /// person cancels or the finger is refused. A key that can no longer be read is forgotten.
+    public func touchIDKey(for vault: URL, reason: String) async -> TouchIDKey? {
+        guard let keys, keys.isAvailable, let id = try? readCredentials(vault.resolvingSymlinksInPath().standardizedFileURL).id,
+              keys.holds(id) else { return nil }
+        do {
+            guard let secret = try await keys.key(for: id, reason: reason) else { return nil }
+            return TouchIDKey(id: id, secret: secret)
+        } catch {
+            keys.remove(id)
+            return nil
+        }
+    }
+
+    /// Opens the folder with the key the fingerprint released. nil when that key does not open
+    /// it: the key is forgotten, and the password is the way in.
+    public func unlock(_ vault: URL, with key: TouchIDKey) throws -> URL? {
+        let source = vault.resolvingSymlinksInPath().standardizedFileURL
+        let credentials = try readCredentials(source)
+        guard credentials.id == key.id else { keys?.remove(key.id); return nil }
+        do {
+            let folder = try mountFolder(source, shownAs: vault, credentials: credentials, secret: key.secret)
+            record(source, id: credentials.id, masterKeyID: nil, keepingBinding: true)
+            return folder
+        } catch SecureFolderDiskError.attachFailed {
+            keys?.remove(key.id)
+            return nil
+        }
+    }
+
+    private func mountFolder(_ source: URL, shownAs vault: URL, credentials opened: SecureFolderCredentials, secret: Data) throws -> URL {
+        var credentials = opened
         var image = stat()
         let imageURL = source.appendingPathComponent("contents.sparsebundle")
         guard lstat(imageURL.path, &image) == 0, image.st_mode & S_IFMT == S_IFDIR else {
             throw CocoaError(.fileReadCorruptFile)
         }
         if let existing = mounts[source] {
-            if Self.isMounted(existing.url) {
+            if Self.mountPoint(ofDevice: existing.volumeDevice) != nil {
                 guard existing.folderID == credentials.id, existing.imageDevice == image.st_dev,
                       existing.imageInode == image.st_ino else { throw SecureFolderDiskError.sourceChanged }
-                return existing.url.appendingPathComponent("Files", isDirectory: true)
+                return existing.shownURL
             }
-            cleanUnusedMount(existing.url, lease: existing.lease)
-            mounts.removeValue(forKey: source)
+            // Ejected from outside the app: what is left of it goes, then it opens again.
+            forget(existing, vault: source)
         }
-        let (mount, lease) = try newMountDirectory()
+        let mount = source.deletingPathExtension()
+        let shown = vault.standardizedFileURL.deletingPathExtension()
+        let (id, lease) = try newMountRecord()
+        var cleanup = true
+        defer { if cleanup { _ = rmdir(mount.path); dropMountRecord(id, lease: lease) } }
+        // Exclusive: an item of that name is never mounted over. Only an empty directory this app
+        // made as a mount point and left behind is taken again.
+        if mkdir(mount.path, 0o700) != 0 {
+            let failure = errno
+            switch failure {
+            case EEXIST:
+                guard reclaimOrphan(at: mount) else { cleanup = false; dropMountRecord(id, lease: lease); throw SecureFolderDiskError.nameTaken(shown) }
+            case EACCES, EPERM, EROFS:
+                cleanup = false; dropMountRecord(id, lease: lease)
+                throw SecureFolderDiskError.mountPointDenied(shown)
+            default:
+                cleanup = false; dropMountRecord(id, lease: lease)
+                throw POSIXError(.init(rawValue: failure) ?? .EIO)
+            }
+        }
+        // The mount point is this app's now (never a folder of the person's with that name): until
+        // the folder is open, listings show the package alone, not the empty mount point too.
+        SecureFolderMounts.shared.beginOpening(mountPoint: mount)
+        defer { SecureFolderMounts.shared.endOpening(mountPoint: mount) }
+        // Noted before the image is attached: an interruption from here on leaves a trace to clean.
+        try write(MountRecord(vault: source.path, mountPoint: mount.path, device: nil), id)
+        let manual: Bool
         do {
-            try SecureFolderDisk.mount(in: source, secret: secret, at: mount)
-        } catch {
-            // rmdir can only remove an empty directory, including after a failed attach.
-            cleanUnusedMount(mount, lease: lease)
-            throw error
+            manual = try SecureFolderDisk.mount(in: source, secret: secret, at: mount)
+        } catch SecureFolderDiskError.diskUtilityFailed(let code) {
+            throw SecureFolderDiskError.attachFailed(shown, code)
         }
-        mounts[source] = MountedFolder(url: mount, folderID: credentials.id, imageDevice: image.st_dev,
-                                       imageInode: image.st_ino, lease: lease)
-        return mount.appendingPathComponent("Files", isDirectory: true)
+        var root = stat()
+        guard lstat(mount.path, &root) == 0, Self.isMounted(mount) else {
+            if manual { SecureFolderDisk.detachLeftover(ofImageIn: source, force: false) }
+            throw SecureFolderDiskError.attachFailed(shown, 0)
+        }
+        try? write(MountRecord(vault: source.path, mountPoint: mount.path, device: root.st_dev, manual: manual ? true : nil), id)
+        if credentials.contentAtRoot != true {
+            do {
+                try SecureFolderDisk.moveLegacyContentToRoot(at: mount)
+                credentials = credentials.markingContentAtRoot()
+                try writeCredentials(credentials, in: source)
+                SecureFolderDisk.legacyMoveFinished(at: mount)
+            } catch {
+                // Resumed on the next opening; nothing was copied or deleted.
+                try? SecureFolderDisk.unmount(mount)
+                if Self.isMounted(mount) { cleanup = false } else if manual { SecureFolderDisk.detachLeftover(ofImageIn: source, force: false) }
+                throw error
+            }
+        }
+        cleanup = false
+        mounts[source] = MountedFolder(url: mount, shownURL: shown, folderID: credentials.id, imageDevice: image.st_dev,
+                                       imageInode: image.st_ino, volumeDevice: root.st_dev, record: id, lease: lease, manual: manual)
+        SecureFolderMounts.shared.add(vault: vault.standardizedFileURL, mountPoint: shown, device: root.st_dev)
+        return shown
     }
 
-    private func newMountDirectory() throws -> (URL, MountLease) {
-        let root = directory.appendingPathComponent("Mounts", isDirectory: true)
+    /// Renames an open protected folder: its mount point and its package together, never onto
+    /// an existing name. Returns the package and the folder under the new name.
+    public func rename(_ vault: URL, to name: String) throws -> (vault: URL, folder: URL) {
+        let source = vault.resolvingSymlinksInPath().standardizedFileURL
+        guard var mount = mounts[source] else { throw CocoaError(.fileNoSuchFile) }
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":"),
+              !name.lowercased().hasSuffix(".myexplorervault") else { throw CocoaError(.fileWriteInvalidFileName) }
+        // Renamed or moved from outside meanwhile: its package follows only when it is locked.
+        guard let place = Self.mountPoint(ofDevice: mount.volumeDevice),
+              SecureFolderMounts.resolved(place) == SecureFolderMounts.resolved(mount.url) else { throw SecureFolderDiskError.sourceChanged }
+        let parent = source.deletingLastPathComponent()
+        let newMount = parent.appendingPathComponent(name, isDirectory: true)
+        let newVault = parent.appendingPathComponent(name + ".myexplorervault", isDirectory: true)
+        let shownParent = mount.shownURL.deletingLastPathComponent()
+        var info = stat()
+        for taken in [newMount, newVault] where lstat(taken.path, &info) == 0 {
+            // A change of case only is the same item on a volume that ignores case.
+            var old = stat()
+            let same = lstat((taken == newMount ? mount.url : source).path, &old) == 0 && old.st_ino == info.st_ino && old.st_dev == info.st_dev
+            if !same { throw SecureFolderDiskError.nameTaken(shownParent.appendingPathComponent(taken.lastPathComponent)) }
+        }
+        try Self.renameExclusively(mount.url, newMount)
+        do { try Self.renameExclusively(source, newVault) }
+        catch {
+            try? Self.renameExclusively(newMount, mount.url)
+            throw error
+        }
+        let previous = mount.shownURL.deletingLastPathComponent().appendingPathComponent(source.lastPathComponent, isDirectory: true)
+        mount.url = newMount
+        mount.shownURL = shownParent.appendingPathComponent(name, isDirectory: true)
+        mounts.removeValue(forKey: source)
+        mounts[newVault] = mount
+        try? write(MountRecord(vault: newVault.path, mountPoint: newMount.path, device: mount.volumeDevice, manual: mount.manual ? true : nil), mount.record)
+        record(newVault, id: mount.folderID, masterKeyID: nil, keepingBinding: true)
+        let shownVault = shownParent.appendingPathComponent(name + ".myexplorervault", isDirectory: true)
+        SecureFolderMounts.shared.remove(vault: previous)
+        SecureFolderMounts.shared.add(vault: shownVault, mountPoint: mount.shownURL, device: mount.volumeDevice)
+        return (shownVault, mount.shownURL)
+    }
+
+    /// RENAME_EXCL, or (a change of case on a volume that ignores it) a plain rename of the item onto itself.
+    private static func renameExclusively(_ from: URL, _ to: URL) throws {
+        if renameatx_np(AT_FDCWD, from.path, AT_FDCWD, to.path, UInt32(RENAME_EXCL)) == 0 { return }
+        var a = stat(), b = stat()
+        if errno == EEXIST, lstat(from.path, &a) == 0, lstat(to.path, &b) == 0, a.st_ino == b.st_ino, a.st_dev == b.st_dev,
+           Darwin.rename(from.path, to.path) == 0 { return }
+        throw POSIXError(.init(rawValue: errno) ?? .EIO)
+    }
+
+    // MARK: Mount points
+
+    private var privateRoot: URL { directory.appendingPathComponent("Mounts", isDirectory: true) }
+    private var recordsRoot: URL { directory.appendingPathComponent("MountPoints", isDirectory: true) }
+
+    private func privateDirectory(_ root: URL) throws {
         try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // The mounted filesystem supplies its own root permissions. Restrict its parent too.
         let fd = open(root.path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         guard fchmod(fd, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        let mount = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+
+    /// A mount point out of sight, for the copy read back while a folder is being protected.
+    /// No folder is ever opened there.
+    private func newPrivateMount() throws -> (URL, MountLease) {
+        try privateDirectory(privateRoot)
+        let mount = privateRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         guard let lease = try MountLease(mount: mount) else { throw POSIXError(.EBUSY) }
         do {
             try files.createDirectory(at: mount, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -381,34 +593,147 @@ public actor SecureFolderService {
             _ = unlink(lease.file.path)
             throw error
         }
+        SecureFolderMounts.shared.addPrivate(mount)
         return (mount, lease)
     }
 
-    private func cleanUnusedMount(_ mount: URL, lease: MountLease) {
-        if rmdir(mount.path) == 0 || errno == ENOENT { _ = unlink(lease.file.path) }
-    }
-
-    public func lock(_ vault: URL) throws {
-        let source = vault.resolvingSymlinksInPath().standardizedFileURL
-        try lockSource(source)
-    }
-
-    private func lockSource(_ source: URL) throws {
-        guard let mount = mounts[source] else { return }
-        try detach(mount.url)
-        _ = unlink(mount.lease.file.path)
-        mounts.removeValue(forKey: source)
-    }
-
-    public func lockAll() throws {
-        var failure: Error?
-        // Discover mounts left by an interrupted app instance as well as the live map.
-        let root = directory.appendingPathComponent("Mounts", isDirectory: true)
-        for source in Array(mounts.keys) {
-            do { try lockSource(source) } catch { failure = error }
+    private func cleanPrivateMount(_ mount: URL, lease: MountLease) {
+        if rmdir(mount.path) == 0 || errno == ENOENT {
+            _ = unlink(lease.file.path)
+            SecureFolderMounts.shared.removePrivate(mount)
         }
-        if files.fileExists(atPath: root.path) {
-            for url in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+    }
+
+    private func newMountRecord() throws -> (UUID, MountLease) {
+        try privateDirectory(recordsRoot)
+        let id = UUID()
+        guard let lease = try MountLease(mount: recordsRoot.appendingPathComponent(id.uuidString)) else { throw POSIXError(.EBUSY) }
+        return (id, lease)
+    }
+
+    private func recordURL(_ id: UUID) -> URL { recordsRoot.appendingPathComponent(id.uuidString + ".json") }
+
+    private func write(_ record: MountRecord, _ id: UUID) throws {
+        try JSONEncoder().encode(record).write(to: recordURL(id), options: .atomic)
+    }
+
+    private func dropMountRecord(_ id: UUID, lease: MountLease) {
+        _ = unlink(recordURL(id).path)
+        _ = unlink(lease.file.path)
+    }
+
+    /// The mount points noted by runs that are over (their lease is free), each held by its lease
+    /// while it is looked at.
+    private func orphanRecords() -> [(id: UUID, record: MountRecord, lease: MountLease)] {
+        guard let names = try? files.contentsOfDirectory(atPath: recordsRoot.path) else { return [] }
+        var result: [(UUID, MountRecord, MountLease)] = []
+        for name in names where name.hasSuffix(".json") {
+            guard let id = UUID(uuidString: String(name.dropLast(5))),
+                  let lease = try? MountLease(mount: recordsRoot.appendingPathComponent(id.uuidString)) else { continue }
+            guard let data = try? Data(contentsOf: recordURL(id)), let record = try? JSONDecoder().decode(MountRecord.self, from: data) else {
+                dropMountRecord(id, lease: lease)
+                continue
+            }
+            result.append((id, record, lease))
+        }
+        return result
+    }
+
+    /// Whether the directory in the way is a mount point this app made and left behind: noted,
+    /// its run over, a real directory with nothing in it and nothing mounted on it.
+    private func reclaimOrphan(at mount: URL) -> Bool {
+        var found = false
+        for orphan in orphanRecords() where orphan.record.mountPoint == mount.path {
+            var info = stat()
+            if lstat(mount.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, !Self.isMounted(mount),
+               (try? files.contentsOfDirectory(atPath: mount.path).isEmpty) == true {
+                found = true
+                dropMountRecord(orphan.id, lease: orphan.lease)
+            }
+        }
+        return found
+    }
+
+    /// Locks an open protected folder. Its mount point goes only if empty; renamed from outside
+    /// the app while open, its package takes the new name when that name is free. Returns the
+    /// package. With a file of it open in another app it throws `inUse` and stays open, unless
+    /// `force`: then it is locked all the same (what that app had not saved may be lost).
+    @discardableResult
+    public func lock(_ vault: URL, force: Bool = false) throws -> URL {
+        let source = vault.resolvingSymlinksInPath().standardizedFileURL
+        return try lockSource(openSource(source), force: force) ?? vault
+    }
+
+    /// The key an open folder was noted under. With a folder above it renamed from outside, the
+    /// package's old path is gone and its links (/var for /private/var) no longer resolve.
+    private func openSource(_ source: URL) -> URL {
+        if mounts[source] != nil { return source }
+        let path = SecureFolderMounts.plain(source.path)
+        return mounts.keys.first { SecureFolderMounts.plain($0.path) == path } ?? source
+    }
+
+    private func lockSource(_ source: URL, force: Bool) throws -> URL? {
+        guard let mount = mounts[source] else { return nil }
+        // The mount table follows a mount point renamed from outside the app.
+        let place = Self.mountPoint(ofDevice: mount.volumeDevice)
+        if let place { try SecureFolderDisk.unmount(place, force: force, openedAt: mount.url) }
+        if mount.manual { SecureFolderDisk.detachLeftover(ofImageIn: source, force: force) }
+        let left = place ?? mount.url
+        // rmdir only: a directory that is not empty is not this app's to remove.
+        _ = rmdir(left.path)
+        var vault = source
+        let name = left.lastPathComponent
+        if SecureFolderMounts.resolved(left.deletingLastPathComponent()) == SecureFolderMounts.resolved(source.deletingLastPathComponent()),
+           name != mount.url.lastPathComponent {
+            let renamed = source.deletingLastPathComponent().appendingPathComponent(name + ".myexplorervault", isDirectory: true)
+            if renameatx_np(AT_FDCWD, source.path, AT_FDCWD, renamed.path, UInt32(RENAME_EXCL)) == 0 {
+                vault = renamed
+                record(renamed, id: mount.folderID, masterKeyID: nil, keepingBinding: true)
+            }
+        }
+        forget(mount, vault: source)
+        return vault
+    }
+
+    private func forget(_ mount: MountedFolder, vault source: URL) {
+        dropMountRecord(mount.record, lease: mount.lease)
+        mounts.removeValue(forKey: source)
+        SecureFolderMounts.shared.remove(vault: source)
+    }
+
+    /// Locks every folder this run opened, then cleans up after runs that were interrupted: what
+    /// they left mounted is unmounted, and each mount point they made is removed if empty.
+    public func lockAll(force: Bool = false) throws {
+        var failure: Error?
+        for source in Array(mounts.keys) {
+            do { _ = try lockSource(source, force: force) } catch { failure = error }
+        }
+        for orphan in orphanRecords() {
+            let place = URL(fileURLWithPath: orphan.record.mountPoint, isDirectory: true)
+            do {
+                var info = stat()
+                if lstat(place.path, &info) == 0, Self.isMounted(place) {
+                    // Only the volume that run mounted there; anything else mounted since is left alone.
+                    guard let device = orphan.record.device, device == info.st_dev else {
+                        dropMountRecord(orphan.id, lease: orphan.lease)
+                        continue
+                    }
+                    try SecureFolderDisk.unmount(place, force: force, openedAt: place)
+                }
+                // Mounted by hand, the image may be attached with nothing mounted.
+                let vault = URL(fileURLWithPath: orphan.record.vault, isDirectory: true)
+                if orphan.record.manual == true || orphan.record.device == nil, Self.isVault(vault) {
+                    SecureFolderDisk.detachLeftover(ofImageIn: vault, force: force)
+                }
+                _ = rmdir(place.path)
+                dropMountRecord(orphan.id, lease: orphan.lease)
+                SecureFolderMounts.shared.remove(vault: URL(fileURLWithPath: orphan.record.vault, isDirectory: true))
+            } catch { failure = error }
+        }
+        // Out of sight: the mounts of an interrupted conversion, and those of the versions that
+        // opened folders there.
+        if files.fileExists(atPath: privateRoot.path) {
+            for url in try files.contentsOfDirectory(at: privateRoot, includingPropertiesForKeys: nil)
                 where UUID(uuidString: url.lastPathComponent) != nil {
                 do {
                     guard let lease = try MountLease(mount: url) else { continue }
@@ -425,6 +750,8 @@ public actor SecureFolderService {
         return lstat(mount.path, &child) == 0 && lstat(mount.deletingLastPathComponent().path, &parent) == 0
             && child.st_dev != parent.st_dev
     }
+
+    private static func mountPoint(ofDevice device: dev_t) -> URL? { SecureFolderMounts.mountPoint(ofDevice: device) }
 
     private func detach(_ mount: URL) throws {
         if Self.isMounted(mount) { try SecureFolderDisk.unmount(mount) }
@@ -450,5 +777,7 @@ public actor SecureFolderService {
     public func resetPassword(_ vault: URL, masterPassword: String, newPassword: String) throws {
         let credentials = try readCredentials(vault).resettingPassword(to: newPassword, recoveryKey: recoveryKey(masterPassword))
         try JSONEncoder().encode(credentials).write(to: vault.appendingPathComponent("credentials.json"), options: .atomic)
+        // The key kept for the fingerprint outlives the password: with a new password it goes.
+        keys?.remove(credentials.id)
     }
 }

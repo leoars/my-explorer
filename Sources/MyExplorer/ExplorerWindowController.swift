@@ -71,8 +71,6 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     private(set) var viewMode: FileViewMode = .details
     private var gridTop: NSLayoutConstraint!
     private var gridHeight: NSLayoutConstraint!
-    /// Modes chosen inside unlocked protected folders: kept for this window only, never saved.
-    private var transientViewModes: [String: FileViewMode] = [:]
     let address: NSTextField = AddressField()
     let addressSuggestions = AddressSuggestions()
     let filter = NSSearchField()
@@ -109,10 +107,14 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
     let progress = NSProgressIndicator()
     private(set) var vaultPresentationGeneration = 0
+    /// The tabs that left a protected folder being locked, and its package: selected once locked.
+    private var lockedFolderSelections: [UUID: URL] = [:]
     private var gitReview: GitReviewController?
     let gitState = GitBrowserState()
     private let gitSummary = ExplorerStyle.label("", color: .secondaryLabelColor)
     private let gitAccess = NSButton(title: L10n.text("git.grant_access"), target: nil, action: nil)
+    /// Shows while the folder in the list is, or is inside, an open protected folder: locks it.
+    let vaultLock = NSButton(title: L10n.text("vault.lock_one"), target: nil, action: nil)
     /// Asks for a folder the Git of this window cannot read; nil where folder access is not asked.
     private var requestGitAccess: ((URL) -> Void)?
     var gitSummaryText: String { gitSummary.stringValue }
@@ -171,7 +173,6 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// and folder, while the app runs.
     private(set) var listGroups: [EntryGroup] = []
     private var collapsedGroups: [String: Set<String>] = [:]
-    private var transientGroupings: [String: EntryGroupKey] = [:]
     /// Items whose tags were read at least once in this folder, for grouping by tag.
     private var tagRead: Set<String> = []
     private var tagReadFolder = ""
@@ -299,9 +300,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         tree.onVolumeProperties = { [weak self] url, mount in self?.showVolumeProperties(at: url, mount: mount) }
         tree.onShowTrash = { [weak self] in
             guard let self else { return }
-            if self.trashBrowser == nil { self.trashBrowser = TrashBrowserController() }
-            self.trashBrowser?.showWindow(nil)
-            self.trashBrowser?.refresh()
+            self.showTrash()
             self.tree.show(self.session.history.current.url)
         }
         tree.onManageCloud = { [weak self] in self?.onManageCloud?() }
@@ -445,6 +444,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         menuButton(newButton, .newItem, "command.new", id: "explorer.command.new")
         item(newButton.dropMenu, "command.new_folder", #selector(newFolder), .folder)
+        addNewFileItems(to: newButton.dropMenu)
         item(newButton.dropMenu, "command.new_tab", #selector(newTab(_:)), .newTab)
         let cut = command(.cut, "command.cut_files", #selector(cutFiles), id: "cut")
         let copy = command(.copy, "command.copy_files", #selector(copyFiles), id: "copy")
@@ -652,7 +652,15 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         gitAccess.action = #selector(grantGitAccess)
         gitAccess.setAccessibilityIdentifier("explorer.git.grantAccess")
         gitAccess.isHidden = true
-        addBar(ExplorerStyle.stack([progress, status, statusSpacer, gitSummary, gitAccess]), to: root, height: 30)
+        vaultLock.bezelStyle = .inline
+        vaultLock.controlSize = .small
+        vaultLock.image = NSImage(systemSymbolName: "lock", accessibilityDescription: nil)
+        vaultLock.imagePosition = .imageLeading
+        vaultLock.target = self
+        vaultLock.action = #selector(lockShownFolder)
+        vaultLock.setAccessibilityIdentifier("explorer.vault.lock")
+        vaultLock.isHidden = true
+        addBar(ExplorerStyle.stack([progress, status, statusSpacer, vaultLock, gitSummary, gitAccess]), to: root, height: 30)
         applyBarFonts(to: root)
     }
 
@@ -1113,13 +1121,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         SearchTagEditor.present(urls: commandEntries(sender).map(\.url), owner: window)
     }
 
-    /// Folders that may be kept as favorites and recent folders: real folders of this Mac, but not
-    /// a protected folder (open or locked), nor anything inside an open one, nor the Trash.
+    /// Folders that may be kept as favorites and recent folders: real folders of this Mac (an open
+    /// protected folder and what is inside it among them), but not a package nor the Trash.
     func canKeepAsShortcut(_ url: URL) -> Bool {
         // A cloud folder, while its connection exists, can be a favorite.
         if let location = RemoteLocation.parse(url) { return CloudAccounts.shared.connections.contains { $0.id == location.connectionID } }
-        guard url.isFileURL, !FolderShortcuts.isExcludedPlace(url), !SecureFolderService.isSessionURL(url) else { return false }
-        if secureFolders?.isInsideUnlockedVault(url) == true || SecureFolderService.isVault(url) { return false }
+        guard url.isFileURL, !FolderShortcuts.isExcludedPlace(url) else { return false }
         return FolderShortcuts.folderExists(url)
     }
 
@@ -1189,6 +1196,51 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// Navigates and selects `identities` (cleared filter, so they show), or keeps the remembered
     /// selection when nil.
     func navigate(_ action: NavigationAction, revealingAll identities: Set<String>?) {
+        if case .visit(let url) = action, entersSecureFolder(url, revealingAll: identities) { return }
+        visit(action, revealingAll: identities)
+    }
+
+    /// Opens a protected folder in the tab it was asked from: locked, its password is asked on a
+    /// sheet of this window first; open, it is entered at once. `rest` goes on inside it.
+    func enterSecureFolder(_ vault: URL, continuing rest: String = "", revealingAll identities: Set<String>? = nil) {
+        let asked = workspace.activeID
+        secureFolders?.open(vault, in: window, then: { [weak self] folder in
+            guard let self else { return }
+            let target = rest.isEmpty ? folder : URL(fileURLWithPath: folder.path + rest, isDirectory: true)
+            if asked == self.workspace.activeID { self.visit(.visit(target), revealingAll: identities) }
+            else { self.workspace.tabs.first { $0.id == asked }?.session.navigate(.visit(target), selecting: identities) }
+        }, otherwise: { [weak self] in
+            // Not opened (the password was cancelled): a click on its row of the tree had moved
+            // the selection there, and the tree goes back to the folder the list still shows.
+            guard let self, self.workspace.activeTab != nil else { return }
+            self.syncTreeToOpenFolder()
+        })
+    }
+
+    /// Whether the address is a protected folder's package, or leads into a locked protected
+    /// folder: the visit then goes through `enterSecureFolder` and on to where it led.
+    private func entersSecureFolder(_ url: URL, revealingAll identities: Set<String>?) -> Bool {
+        guard url.isFileURL else { return false }
+        if let (vault, rest) = SecureFolderService.vault(inPath: url) {
+            enterSecureFolder(vault, continuing: rest, revealingAll: identities)
+            return true
+        }
+        guard let (vault, rest) = secureFolders?.lockedPlace(url) else { return false }
+        let folder = vault.deletingPathExtension()
+        // Another item may have the folder's name while it is locked: then the address is that item's.
+        Task { [weak self] in
+            let taken = await Task.detached(priority: .userInitiated) {
+                var info = stat()
+                return lstat(folder.path, &info) == 0
+            }.value
+            guard let self else { return }
+            if taken { self.visit(.visit(url), revealingAll: identities) }
+            else { self.enterSecureFolder(vault, continuing: rest, revealingAll: identities) }
+        }
+        return true
+    }
+
+    private func visit(_ action: NavigationAction, revealingAll identities: Set<String>?) {
         endInlineRename()
         // Prevent accidental actions on stale rows while a new destination is pending.
         if !session.blocksInteraction { rememberView() }
@@ -1236,11 +1288,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         guard !session.blocksInteraction, let entry = entry(atRow: row),
               CloudAccounts.shared.allows([entry.url], .download) else { return nil }
-        return FileClipboard.pasteboardWriter(for: entry.url)
+        return FileClipboard.pasteboardWriter(for: entry.url, name: entry.name, directory: entry.isDirectory, promises: RemoteDragPromises.shared)
     }
     /// `item` is the index in `visibleEntries` under the pointer, nil over no item.
     private func dropDestination(item: Int?, operation: NSTableView.DropOperation) -> URL? {
-        if operation == .on, let item, visibleEntries[item].secureFolderURL != nil { return nil }
+        if operation == .on, let item, visibleEntries[item].isLockedSecureFolder { return nil }
         if operation == .on, let item, visibleEntries[item].canNavigate {
             return visibleEntries[item].url
         }
@@ -1618,6 +1670,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     private func renderStatusText() {
+        renderVaultLock()
         var text = L10n.current.listingStatus(visible: visibleEntries.count, total: session.entries.count,
                                               filtered: !filter.stringValue.isEmpty, selected: selectedEntryIndexes.count)
         if cloudBatch.isRunning {
@@ -1705,16 +1758,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     private func viewMode(for url: URL) -> FileViewMode {
-        let identity = url.explorerIdentity
-        return transientViewModes[identity] ?? ExplorerStyle.folderViewModes.mode(for: identity)
+        ExplorerStyle.folderViewModes.mode(for: url.explorerIdentity)
     }
 
     /// Chooses how the open folder is shown and remembers it for that folder.
     func setViewMode(_ mode: FileViewMode) {
-        let url = session.history.current.url, identity = url.explorerIdentity
-        // The name of what is inside a protected folder is not written to the preferences.
-        if url.isFileURL, SecureFolderService.isSessionURL(url) { transientViewModes[identity] = mode }
-        else { ExplorerStyle.folderViewModes.set(mode, for: identity) }
+        ExplorerStyle.folderViewModes.set(mode, for: session.history.current.url.explorerIdentity)
         applyViewMode(mode)
         // The selection stays in sight in the new mode, whichever way the change was applied.
         if let first = selectedEntryIndexes.first {
@@ -1856,7 +1905,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         showTags(cell, entry)
         let cloud = cloudState(of: entry)
         item.showCloud(state: cloud.state, downloading: cloud.download != nil, description: cloud.state.map { L10n.text("icloud." + $0.rawValue) })
-        if metrics.thumbnails, isOnThisMac(entry), entry.secureFolderURL == nil, let kind = MediaKind.detect(entry), kind != .audio {
+        if metrics.thumbnails, isOnThisMac(entry), !entry.isLockedSecureFolder, let kind = MediaKind.detect(entry), kind != .audio {
             item.showThumbnail(of: entry, kind: kind, side: metrics.icon)
         }
     }
@@ -1889,7 +1938,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     /// The dots of what was read, and a reading of the row when it is not fresh.
     private func showTags(_ cell: FileNameCell, _ entry: FileEntry) {
-        guard entry.url.isFileURL, entry.secureFolderURL == nil, !session.blocksInteraction else { cell.tagDots.show([]); return }
+        guard entry.url.isFileURL, !entry.isLockedSecureFolder, !session.blocksInteraction else { cell.tagDots.show([]); return }
         cell.tagDots.show(tagCache[entry.id] ?? [])
         if !tagFresh.contains(entry.id) { requestTags(entry) }
     }
@@ -1998,11 +2047,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> (any NSPasteboardWriting)? {
         guard !session.blocksInteraction, let item = gridEntryIndex(indexPath.item),
               CloudAccounts.shared.allows([visibleEntries[item].url], .download) else { return nil }
-        return FileClipboard.pasteboardWriter(for: visibleEntries[item].url)
+        let entry = visibleEntries[item]
+        return FileClipboard.pasteboardWriter(for: entry.url, name: entry.name, directory: entry.isDirectory, promises: RemoteDragPromises.shared)
     }
 
     /// Where something dropped on the grid goes: into the folder under the pointer, else into
-    /// the open folder. Nil over a protected folder, which takes nothing.
+    /// the open folder. Nil over a locked protected folder, which takes nothing.
     private func gridDrop(_ info: any NSDraggingInfo) -> (destination: URL, folderRow: Int?)? {
         let index = gridIndex(under: info)
         let item = gridEntryIndex(index)
@@ -2302,8 +2352,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     /// The grouping chosen for the open folder.
     var folderGrouping: EntryGroupKey {
-        let identity = session.history.current.url.explorerIdentity
-        return transientGroupings[identity] ?? ExplorerStyle.folderGroupings.grouping(for: identity)
+        ExplorerStyle.folderGroupings.grouping(for: session.history.current.url.explorerIdentity)
     }
     /// What may group the open folder: nothing in the favorites and the recent folders (their
     /// own order), no tags away from this Mac.
@@ -2336,10 +2385,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     func setGrouping(_ key: EntryGroupKey) {
-        let url = session.history.current.url, identity = url.explorerIdentity
-        // The names inside a protected folder are not written to the preferences.
-        if url.isFileURL, SecureFolderService.isSessionURL(url) { transientGroupings[identity] = key }
-        else { ExplorerStyle.folderGroupings.set(key, for: identity) }
+        ExplorerStyle.folderGroupings.set(key, for: session.history.current.url.explorerIdentity)
         rebuildRows(selection: selectedPaths(), scroll: listOffset)
         if let first = selectedEntryIndexes.first { reveal(first) }
     }
@@ -2363,7 +2409,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     private func tagsReadyForGrouping() -> Bool {
         let folder = session.history.current.url.explorerIdentity
         if tagReadFolder != folder { tagReadFolder = folder; tagRead.removeAll() }
-        let missing = visibleEntries.filter { $0.url.isFileURL && $0.secureFolderURL == nil && !tagRead.contains($0.id) }
+        let missing = visibleEntries.filter { $0.url.isFileURL && !$0.isLockedSecureFolder && !tagRead.contains($0.id) }
         guard !missing.isEmpty else { return true }
         guard groupTagLoad == nil else { return false }
         let batch = missing.map { ($0.id, $0.url) }
@@ -2533,7 +2579,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard !session.blocksInteraction else { return [] }
         var items: [URL] = []
         for entry in selectedListEntries {
-            if entry.url.isFileURL, entry.secureFolderURL == nil { items.append(entry.url) }
+            if entry.url.isFileURL, !entry.isLockedSecureFolder { items.append(entry.url) }
         }
         return items
     }
@@ -2596,6 +2642,25 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     @objc private func grantGitAccess(_ sender: Any?) {
         if let folder = GitDecoration.folderToGrant(gitState.result) { requestGitAccess?(folder) }
+    }
+
+    /// The open protected folder that the folder in the list is, or is inside.
+    private var shownSecureFolder: SecureFolderMounts.Mount? {
+        guard let url = workspace.activeTab?.session.history.current.url, url.isFileURL else { return nil }
+        return SecureFolderMounts.shared.mount(enclosing: url)
+    }
+
+    private func renderVaultLock() {
+        let mount = shownSecureFolder
+        vaultLock.isHidden = mount == nil
+        guard let mount else { return }
+        let label = L10n.format("vault.lock_status", mount.mountPoint.lastPathComponent)
+        vaultLock.toolTip = label
+        vaultLock.setAccessibilityLabel(label)
+    }
+
+    @objc private func lockShownFolder(_ sender: Any?) {
+        if let mount = shownSecureFolder { secureFolders?.lock(mount.vault) }
     }
 
     #if APP_STORE
@@ -2796,6 +2861,9 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             guard menuItem.menu === table.menu || acceptsFileCommands || fromToolbar(menuItem) || fromTree(menuItem),
                   let destination = pasteDestination(menuItem) else { return false }
             return FileCommands.shared.canPaste(into: destination) && !session.blocksInteraction
+        case #selector(newFileFromTemplate):
+            return (menuItem.menu === table.menu || menuItem.menu?.supermenu === table.menu || acceptsFileListCommands || fromToolbar(menuItem))
+                && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFile(in: session.history.current.url)
         case #selector(newFolder): return (menuItem.menu === table.menu || acceptsFileListCommands || fromToolbar(menuItem)) && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFolder(in: session.history.current.url)
         case #selector(extractFile): return local && entries.count == 1 && !entries[0].isDirectory && entries[0].url.pathExtension.lowercased() == "zip"
         case #selector(properties): return !entries.isEmpty && !session.blocksInteraction
@@ -2859,12 +2927,14 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             if contextEntries.count == 1, let entry = contextEntries.first, entry.url.isFileURL {
                 #if !APP_STORE
                 if let vault = entry.secureFolderURL {
-                    if secureFolders?.isUnlocked(vault) == true {
+                    // One row per protected folder: open, it can be locked; locked, opened.
+                    if entry.isOpenSecureFolder || secureFolders?.isUnlocked(vault) == true {
                         item("vault.lock_one", #selector(lockVault), "lock")
+                    } else {
+                        item("vault.unlock", #selector(unlockVault), "lock.open")
                     }
-                    item("vault.unlock", #selector(unlockVault), "lock.open")
                     item("vault.reset", #selector(resetVault), "key")
-                } else if entry.isDirectory && !entry.isSymbolicLink && !entry.isPackage {
+                } else if entry.isDirectory && !entry.isSymbolicLink && !entry.isPackage, !SecureFolderService.isInsideOpenFolder(entry.url) {
                     item("vault.protect", #selector(protectFolder), "lock")
                 }
                 #endif
@@ -2875,7 +2945,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             item(contextEntries.count == 1 && !contextEntries[0].url.isFileURL && !contextEntries[0].canNavigate ? "cloud.open_copy" : "command.open", #selector(openSelected), "arrow.up.forward.square")
             item("command.open_new_tab", #selector(openSelectedInNewTab), "plus.square.on.square")
             if contextEntries.count == 1, let entry = contextEntries.first, entry.isDirectory, !entry.isPackage,
-               entry.secureFolderURL == nil, canKeepAsShortcut(entry.url) || ExplorerStyle.folderShortcuts.isFavorite(entry.url) {
+               !entry.isLockedSecureFolder, canKeepAsShortcut(entry.url) || ExplorerStyle.folderShortcuts.isFavorite(entry.url) {
                 let favorite = ExplorerStyle.folderShortcuts.isFavorite(entry.url)
                 item(favorite ? "favorites.remove" : "favorites.add", #selector(toggleFavoriteEntry), favorite ? "star.slash" : "star")
             }
@@ -2906,6 +2976,14 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             item("command.properties", #selector(properties), "info.circle")
         } else {
             item("command.new_folder", #selector(newFolder), "folder.badge.plus")
+            if session.history.current.url.isFileURL {
+                let submenu = NSMenu(title: L10n.text("command.new"))
+                addNewFileItems(to: submenu)
+                let new = menu.addItem(withTitle: L10n.text("command.new"), action: nil, keyEquivalent: "")
+                new.identifier = NSUserInterfaceItemIdentifier("explorer.context.new")
+                new.image = ExplorerStyle.symbol("doc.badge.plus", description: new.title)
+                new.submenu = submenu
+            }
             item("command.paste_files", #selector(pasteFiles), "doc.on.clipboard")
             item("command.undo_files", #selector(undoFileOperation), "arrow.uturn.backward")
             menu.addItem(.separator())
@@ -3089,7 +3167,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// into the folder open in the list.
     func pasteDestination(_ sender: Any?) -> URL? {
         let entries = commandEntries(sender)
-        if fromTree(sender) { return entries.first?.url }
+        // Nothing is pasted into the package of a locked protected folder.
+        if fromTree(sender) { return entries.first.flatMap { $0.canNavigate ? $0.url : nil } }
         if (sender as? NSMenuItem)?.menu === table.menu, entries.count == 1, entries[0].canNavigate { return entries[0].url }
         // Nothing goes into the folder behind the "no access" panel.
         return deniedFolder == nil ? session.history.current.url : nil
@@ -3306,7 +3385,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         endInlineRename()
         window?.makeFirstResponder(fileListView)
         if confirm, name != edit.entry.name { FileCommands.shared.claim(self); FileCommands.shared.rename(edit.entry, to: name) }
-        else if !confirm, newFolder { FileCommands.shared.discardNewFolder(edit.entry.url) }
+        else if !confirm, newFolder, edit.entry.isDirectory { FileCommands.shared.discardNewFolder(edit.entry.url) }
         return true
     }
 
@@ -3328,6 +3407,22 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         Set(entries.map { $0.url.deletingLastPathComponent().standardizedFileURL.path }).count == 1
     }
     @objc func newFolder(_ sender: Any?) { if deniedFolder == nil { FileCommands.shared.claim(self); FileCommands.shared.newFolder(in: session.history.current.url) } }
+    /// New › Text file, PNG image, JPEG image, Markdown file (the item's identifier names the kind).
+    @objc func newFileFromTemplate(_ sender: Any?) {
+        guard deniedFolder == nil, let raw = (sender as? NSMenuItem)?.identifier?.rawValue,
+              let template = NewFileTemplate(rawValue: String(raw.dropFirst("explorer.new.".count))) else { return }
+        FileCommands.shared.claim(self); FileCommands.shared.newFile(template, in: session.history.current.url)
+    }
+    /// The four New file items, for the New button and the list's context menu.
+    func addNewFileItems(to menu: NSMenu) {
+        let icons: [NewFileTemplate: String] = [.text: "doc.text", .png: "photo", .jpeg: "photo", .markdown: "doc.richtext"]
+        for template in NewFileTemplate.allCases {
+            let entry = menu.addItem(withTitle: L10n.text(template.localizationKey), action: #selector(newFileFromTemplate(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.identifier = NSUserInterfaceItemIdentifier("explorer.new." + template.rawValue)
+            entry.image = ExplorerStyle.symbol(icons[template] ?? "doc", description: entry.title)
+        }
+    }
 
     /// New Folder made `url`: once the list shows it, it is selected with its name open for editing,
     /// as in Windows. Enter keeps the name typed; Escape cancels the creation (see discardNewFolder).
@@ -3643,12 +3738,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard !session.blocksInteraction else { return }
         if fromTree(sender) {
             guard let entry = commandEntries(sender).first else { return }
-            if let vault = entry.secureFolderURL { secureFolders?.unlock(vault) } else { navigate(.visit(entry.url)) }
+            if entry.isLockedSecureFolder, let vault = entry.secureFolderURL { enterSecureFolder(vault) } else { navigate(.visit(entry.url)) }
             return
         }
         guard let item = (sender is NSMenuItem ? clickedEntryIndex : nil) ?? selectedEntryIndex else { return }
         let entry = visibleEntries[item]
-        if let vault = entry.secureFolderURL { secureFolders?.unlock(vault) }
+        if entry.isLockedSecureFolder, let vault = entry.secureFolderURL { enterSecureFolder(vault) }
         else if entry.canNavigate { navigate(.visit(entry.url)) }
         else if !entry.url.isFileURL { FileCommands.shared.openRemote(entry) }
         // isAliasFile is true for symbolic links too; a link keeps the usual way (the player gets the folder).
@@ -3996,7 +4091,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     @objc private func unlockVault(_ sender: NSMenuItem) {
-        if let url = commandEntries(sender).first?.secureFolderURL { secureFolders?.unlock(url) }
+        if let url = commandEntries(sender).first?.secureFolderURL { enterSecureFolder(url) }
     }
 
     @objc private func lockVault(_ sender: NSMenuItem) {
@@ -4008,37 +4103,92 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
     #endif
 
+    /// The Trash window, as opened from the tree.
+    @discardableResult
+    func showTrash() -> TrashBrowserController {
+        let browser = trashBrowser ?? TrashBrowserController()
+        trashBrowser = browser
+        browser.showWindow(nil)
+        browser.refresh()
+        return browser
+    }
+
+    /// Protected folders are about to be locked (`roots`: the folders they are open as). What
+    /// shows their content lets go; a tab that was inside goes to the folder above, where the
+    /// protected folder gets selected once it is locked, and Back and Forward skip the places inside.
     func concealSecureFolders(_ roots: [URL]) {
         searchWindow?.close(); searchWindow = nil
         vaultPresentationGeneration += 1
+        func inside(_ url: URL) -> URL? { roots.first { SecureFolderCommands.contains(url, in: $0) } }
         for sheet in window?.sheets ?? [] {
-            if let url = sheet.representedURL, roots.contains(where: { SecureFolderCommands.contains(url, in: $0) }) {
+            if let url = sheet.representedURL, inside(url) != nil {
                 window?.endSheet(sheet, returnCode: .cancel)
             }
         }
-        if let review = gitReview, roots.contains(where: { SecureFolderCommands.contains(review.repositoryRoot, in: $0) }) {
+        if let review = gitReview, inside(review.repositoryRoot) != nil {
             review.close()
             gitReview = nil
         }
-        let affected = workspace.tabs.filter { tab in
-            if tab.session.isLoading { return true }
+        var moved = false
+        for tab in workspace.tabs {
             let history = tab.session.history
-            return ([history.current] + history.back + history.forward).contains { snapshot in
-                roots.contains { SecureFolderCommands.contains(snapshot.url, in: $0) }
+            let places = [history.current.url] + (tab.session.loadingURL.map { [$0] } ?? []) + (history.back + history.forward).map(\.url)
+            guard let root = places.lazy.compactMap(inside).first else { continue }
+            let home = inside(history.current.url) ?? tab.session.loadingURL.flatMap(inside) ?? root
+            // Locked, the row is the folder's package; until then, the folder itself.
+            let package = SecureFolderMounts.shared.vault(ofMountPoint: home)
+                ?? home.deletingLastPathComponent().appendingPathComponent(home.lastPathComponent + ".myexplorervault", isDirectory: true)
+            if tab.id == workspace.activeID { endInlineRename(); moved = true }
+            if tab.session.leave(where: { inside($0) != nil }, to: home.deletingLastPathComponent(),
+                                 selecting: [package.explorerIdentity, home.explorerIdentity]) != nil {
+                lockedFolderSelections[tab.id] = package
             }
         }
-        if !affected.isEmpty {
+        if moved {
             window?.makeFirstResponder(fileListView)
-            if affected.count == workspace.tabs.count {
-                workspace.addTab(at: sidebarHome ?? RealHome.url)
-            }
-            for tab in affected { workspace.close(tab.id) }
+            if quickLookPanelIsOurs { QLPreviewPanel.shared().orderOut(nil) }
         }
         contextEntries.removeAll()
         previewPane.closePreview()
         galleryStage.show(nil, name: "", local: false)
         updateGalleryStage()
-        tree.resetListing()
+        tree.conceal(roots)
+        // The Trash window watches the Trash of each open folder.
+        trashBrowser?.conceal(roots)
+    }
+
+    /// Protected folders were opened, locked or renamed: the folders that list them are read
+    /// again (one row each: the package while locked, the folder while open), and a tab that left
+    /// a folder being locked selects it.
+    func secureFoldersChanged() {
+        renderVaultLock()
+        tree.refresh()
+        // The Trash of a protected folder shows while the folder is open.
+        if trashBrowser?.window?.isVisible == true { trashBrowser?.refresh() }
+        let selections = lockedFolderSelections
+        lockedFolderSelections.removeAll()
+        for tab in workspace.tabs where !tab.pendingInitialLoad && tab.session.history.current.url.isFileURL {
+            if let package = selections[tab.id], SecureFolderMounts.shared.mountPoint(ofVault: package) == nil {
+                if tab.id == workspace.activeID { filter.stringValue = "" }
+                tab.filterQuery = ""
+                tab.session.navigate(.reload, selecting: [package.explorerIdentity])
+            } else {
+                tab.session.refreshKeepingView()
+            }
+        }
+    }
+
+    /// An open protected folder took a new name: the tabs inside follow it, and their histories
+    /// leave the places under the old name.
+    func secureFolderRenamed(from old: URL, to new: URL) {
+        func renamed(_ url: URL) -> URL? {
+            guard SecureFolderCommands.contains(url, in: old, resolving: false) else { return nil }
+            return URL(fileURLWithPath: new.path + url.standardizedFileURL.path.dropFirst(old.standardizedFileURL.path.count), isDirectory: true)
+        }
+        for tab in workspace.tabs {
+            let target = renamed(tab.session.history.current.url)
+            tab.session.leave(where: { renamed($0) != nil }, to: target ?? new, selecting: [])
+        }
     }
 
     func prepareForLanguageChange() {

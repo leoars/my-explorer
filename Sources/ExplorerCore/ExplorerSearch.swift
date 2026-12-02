@@ -71,7 +71,6 @@ public struct ExplorerSearchSpec: Codable, Equatable, Sendable {
             }
             for entry in entries {
                 try Task.checkCancellation()
-                if SecureFolderService.isSessionURL(entry.url) { continue }
                 if entry.canNavigate && !entry.isSymbolicLink && !entry.isAlias { pending.append(entry.url) }
                 guard name.isEmpty || entry.name.range(of: name, options: [.caseInsensitive, .diacriticInsensitive]) != nil,
                       fileExtension.isEmpty || entry.url.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame,
@@ -87,10 +86,11 @@ public struct ExplorerSearchSpec: Codable, Equatable, Sendable {
         return result
     }
 
-    /// Spotlight may index files inside packages. Keep protected contents out of results, even via a symlink.
+    /// Spotlight may index files inside packages. Keep what is inside a protected folder's package
+    /// out of results, even via a symlink; an open protected folder is a folder like any other.
     public static func mayShow(_ url: URL) -> Bool {
         let resolved = url.resolvingSymlinksInPath()
-        return url.isFileURL && !SecureFolderService.isSessionURL(resolved) && !resolved.deletingLastPathComponent().pathComponents.contains {
+        return url.isFileURL && !resolved.deletingLastPathComponent().pathComponents.contains {
             $0.lowercased().hasSuffix(".myexplorervault")
         } && !LocalTransferRecovery.isProtected(url)
     }

@@ -185,6 +185,30 @@ struct FileClipboardTests {
         #expect(fixture.board.changeCount == previousCount)
     }
 
+    /// An item of a cloud dragged: a file promise for other apps that keeps the reference the
+    /// app's own lists read. Without a name, or for a file of this Mac, nothing is promised.
+    @Test func remoteItemIsPromisedAndKeepsItsReference() throws {
+        let fixture = try Fixture(); defer { fixture.clean() }
+        let writer = PromiseWriterStub()
+        let file = RemoteLocation.url(connectionID: UUID(), key: "Ação/clip.mov")
+        let folder = RemoteLocation.url(connectionID: UUID(), key: "Ação/Sub Pasta/")
+        let promised = try #require(FileClipboard.pasteboardWriter(for: file, name: "clip.mov", promises: writer) as? RemoteFilePromise)
+        let promisedFolder = try #require(FileClipboard.pasteboardWriter(for: folder, name: "Sub Pasta", directory: true, promises: writer) as? RemoteFilePromise)
+        #expect(promised.fileType == UTType.quickTimeMovie.identifier && promised.name == "clip.mov" && promised.location == file)
+        #expect(promisedFolder.fileType == UTType.folder.identifier)
+        fixture.board.clearContents()
+        #expect(fixture.board.writeObjects([promised, promisedFolder]))
+        #expect(FileClipboard.readURLs(from: fixture.board) == [file, folder])
+        #expect(fixture.board.pasteboardItems?.allSatisfy { !$0.types.contains(.fileURL) } == true)
+        for name in ["", ".", "..", "a/b"] {
+            #expect(!(FileClipboard.pasteboardWriter(for: file, name: name, promises: writer) is RemoteFilePromise))
+        }
+        #expect(!(FileClipboard.pasteboardWriter(for: file) is RemoteFilePromise))
+        let local = fixture.root.appendingPathComponent("a.txt")
+        try Data("a".utf8).write(to: local)
+        #expect(FileClipboard.pasteboardWriter(for: local, name: "a.txt", promises: writer) is NSURL)
+    }
+
     @Test func cloudReferencesAndIndividualDragItemsRoundTripWithoutDownloads() async throws {
         let fixture = try Fixture(); defer { fixture.clean() }
         let a = RemoteLocation.url(connectionID: UUID(), key: "Ação 日本語/file.png")
@@ -373,4 +397,10 @@ private actor PreparationBarrier {
         await withCheckedContinuation { observers.append($0) }
     }
     func release() { waiting?.resume(); waiting = nil }
+
+}
+
+private final class PromiseWriterStub: NSObject, NSFilePromiseProviderDelegate, Sendable {
+    func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String { "x" }
+    func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {}
 }

@@ -65,6 +65,11 @@ final class FolderNode: NSObject {
     var tag: FinderTag?
     var isSeenTag = false
     var volumeLink = false
+    /// The package of the protected folder this row stands for: the row is the package while
+    /// locked (nothing under it, nothing dropped on it), and the folder itself while open.
+    var secureFolder: URL?
+    var secureFolderOpen = false
+    var isLockedSecureFolder: Bool { secureFolder != nil && !secureFolderOpen }
     let isGroup: Bool
     var children: [FolderNode]?
     var loading = false
@@ -109,7 +114,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     var onSelectionChange: ((Bool) -> Void)?
     /// The menu of file commands for a folder of the tree, built by the window as for the list.
     var fileMenuForFolder: ((FileEntry, Bool) -> NSMenu?)?
-    /// Whether a folder may be a favorite: a real folder of this Mac, outside protected folders.
+    /// Whether a folder may be a favorite: a real folder of this Mac, not a protected folder's package.
     var canBeFavorite: ((URL) -> Bool)?
     /// The places that are always there, from the home folder to the Trash.
     private var fixedRoots: [FolderNode]
@@ -282,7 +287,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             guard let location = RemoteLocation.parse(node.url), !location.key.isEmpty else { return nil }
         }
         // A place is protected wherever it shows: at the top or inside the home folder.
-        return (FileEntry(url: node.url, name: node.url.lastPathComponent, isDirectory: true, kind: "Folder"), isPlace(node.url))
+        return (FileEntry(url: node.url, name: node.url.lastPathComponent, isDirectory: true, kind: "Folder",
+                          secureFolderURL: node.secureFolder, isOpenSecureFolder: node.secureFolderOpen), isPlace(node.url))
     }
 
     /// Whether the folder is one of the places at the top of the tree (the home folder, Documents...).
@@ -562,6 +568,25 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         resetListing()
     }
 
+    /// Protected folders are about to be locked (`folders`: where they are open): their branches
+    /// close and let go of what they read; the rest of the tree stays as it is.
+    func conceal(_ folders: [URL]) {
+        func close(_ node: FolderNode) {
+            guard !node.isGroup, node.url.isFileURL,
+                  folders.contains(where: { SecureFolderCommands.contains(node.url, in: $0, resolving: false) }) else {
+                node.children?.forEach(close)
+                return
+            }
+            selecting = true
+            outline.collapseItem(node, collapseChildren: true)
+            node.stopObserving()
+            node.children = nil
+            outline.reloadItem(node, reloadChildren: true)
+            selecting = false
+        }
+        roots.forEach(close)
+    }
+
     func resetListing() {
         generation += 1
         roots.forEach { $0.stopObserving() }
@@ -677,7 +702,9 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
         guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.url.explorerIsRoot else { return nil }
-        return FileClipboard.pasteboardWriter(for: node.url)
+        // A folder of a cloud or of a server: its name is the last part of its key.
+        let name = RemoteLocation.parse(node.url)?.key.split(separator: "/").last.map(String.init)
+        return FileClipboard.pasteboardWriter(for: node.url, name: name, directory: true, promises: RemoteDragPromises.shared)
     }
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
@@ -691,7 +718,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             let allowed = FileDrop.allowedOperations(for: info)
             return allowed.contains(.copy) ? .copy : allowed.contains(.move) ? .move : []
         }
-        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual else { return [] }
+        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.isLockedSecureFolder else { return [] }
         outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return FileDrop.operation(for: FileDrop.readURLs(from: info), to: node.url,
                                   allowed: FileDrop.allowedOperations(for: info))
@@ -703,7 +730,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             guard !folders.isEmpty else { return false }
             return shortcuts.placeFavorites(folders, at: shortcuts.favorites.count)
         }
-        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual else { return false }
+        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.isLockedSecureFolder else { return false }
         let urls = FileDrop.readURLs(from: info)
         let action = FileDrop.operation(for: urls, to: node.url, allowed: FileDrop.allowedOperations(for: info))
         guard action == .copy || action == .move else { return false }
@@ -711,7 +738,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         return FileCommands.shared.transfer(urls, to: node.url, move: action == .move)
     }
 
-    /// The dragged items that can be favorites: folders of this Mac, outside protected folders.
+    /// The dragged items that can be favorites: folders of this Mac.
     private func favoriteCandidates(_ info: any NSDraggingInfo) -> [URL] {
         FileDrop.readURLs(from: info).filter { $0.isFileURL && (canBeFavorite?($0) ?? false) }
     }
@@ -754,7 +781,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        if let node = item as? FolderNode, node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.isVirtual { return false }
+        if let node = item as? FolderNode, node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.isVirtual
+            || node.isLockedSecureFolder { return false }
         // Empty folders can receive new children; keep them retryable and observable.
         return (item as? FolderNode).map { $0 !== trashRoot && !$0.volumeLink } ?? false
     }
@@ -763,7 +791,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard let node = item as? FolderNode else { return false }
         // While a drag hovers the tree, only our delayed hover timer (or a pending reload) may expand.
         if outline.dragActive && !dragExpansionAllowed { return false }
-        if node === trashRoot || node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.isVirtual || node.volumeLink { return false }
+        if node === trashRoot || node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.isVirtual || node.volumeLink
+            || node.isLockedSecureFolder { return false }
         if node.isGroup { return true }
         if node.children != nil {
             let stale = node.url.isFileURL && node.watcher == nil
@@ -870,11 +899,16 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
                 let selectedURL = selectedNode?.url
                 let previous = Dictionary((node.children ?? []).map { ($0.url.explorerIdentity, $0) }, uniquingKeysWith: { first, _ in first })
                 // Directory symlinks remain navigable in Details, but never recursively expand the tree.
-                node.children = entries.filter { $0.canNavigate && (!$0.isSymbolicLink || mounts[$0.id] != nil) }
+                // A protected folder has one row here too: locked, its package under the folder's name.
+                node.children = entries.filter { ($0.canNavigate || $0.isLockedSecureFolder && $0.isDirectory && !$0.isSymbolicLink)
+                        && (!$0.isSymbolicLink || mounts[$0.id] != nil) }
                     .map { entry in
                         let child = previous[entry.id] ?? FolderNode(url: entry.url)
                         child.volume = mounts[entry.id]
                         child.volumeLink = entry.isSymbolicLink
+                        child.secureFolder = entry.secureFolderURL
+                        child.secureFolderOpen = entry.isOpenSecureFolder
+                        if entry.isLockedSecureFolder { child.title = entry.displayName(showExtensions: true) }
                         return child
                     }
                 let remaining = Set(node.children?.map { $0.url.explorerIdentity } ?? [])
@@ -961,6 +995,9 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             let symbol = ExplorerStyle.symbol("tag", description: node.title)
             cell.icon.image = symbol?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: side * 0.7, weight: .regular)) ?? symbol
             cell.icon.contentTintColor = .secondaryLabelColor
+        } else if node.secureFolder != nil, node.failure == nil {
+            cell.icon.image = FileTypeIcon.secureFolderImage(open: node.secureFolderOpen, side: side)
+            cell.icon.contentTintColor = nil
         } else if node.failure == nil {
             cell.icon.image = PremiumIcons.image(icon, side: side, description: node.title)
             cell.icon.contentTintColor = nil

@@ -112,9 +112,17 @@ final class FileCommands: NSObject, NSWindowDelegate {
         return directory.isFileURL ? (urls.allSatisfy(\.isFileURL) || urls.allSatisfy { RemoteLocation.parse($0) != nil }) :
             RemoteLocation.parse(directory) != nil && urls.allSatisfy(\.isFileURL)
     }
+    /// An open protected folder, or a folder with one inside, is not copied, moved, renamed or
+    /// deleted whole (its mounted volume would go along): the message says to lock it first.
+    private func refusesOpenProtectedFolder(_ urls: [URL]) -> Bool {
+        guard let held = urls.first(where: { $0.isFileURL && SecureFolderService.holdsOpenFolder($0) }) else { return false }
+        let open = SecureFolderMounts.shared.open.first { SecureFolderCommands.contains($0.mountPoint, in: held) }
+        presentError(message: L10n.format("vault.lock_first", (open?.mountPoint ?? held).lastPathComponent))
+        return true
+    }
     @discardableResult
     func copy(_ entries: [FileEntry], cut: Bool) -> Task<Void, Never>? {
-        guard !shuttingDown, !entries.isEmpty, !cut || canCut(entries),
+        guard !shuttingDown, !entries.isEmpty, !refusesOpenProtectedFolder(entries.map(\.url)), !cut || canCut(entries),
               CloudAccounts.shared.allows(entries.map(\.url), .download) else { return nil }
         clipboardTask?.cancel()
         pendingPaste?.cancel(); pendingPaste = nil
@@ -158,7 +166,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// selected, as after a paste, and Undo takes them back.
     func duplicate(_ entries: [FileEntry]) {
         let urls = entries.map(\.url).filter(\.isFileURL)
-        guard !shuttingDown, !urls.isEmpty else { return }
+        guard !shuttingDown, !urls.isEmpty, !refusesOpenProtectedFolder(urls) else { return }
         // The selection may come from a search: every item goes back into its own folder.
         let groups = Dictionary(grouping: urls) { $0.deletingLastPathComponent() }
         run("command.duplicate", control: LocalTransferControl()) { job in
@@ -175,7 +183,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// shortcuts already made, and the folders are read again so that they show.
     func makeAliases(_ entries: [FileEntry]) {
         let urls = entries.map(\.url).filter(\.isFileURL)
-        guard !shuttingDown, !urls.isEmpty else { return }
+        guard !shuttingDown, !urls.isEmpty, !refusesOpenProtectedFolder(urls) else { return }
         let format = L10n.text("alias.name_format")
         let folders = Set(urls.map { $0.deletingLastPathComponent().explorerIdentity })
         run("command.make_alias", refreshing: folders) { _ in try await Self.files.makeAliases(urls, format: format) }
@@ -183,7 +191,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// Starts the transfer; false when it cannot be made from here.
     @discardableResult
     func transfer(_ urls: [URL], to directory: URL, move: Bool, consumesClipboard: Bool = false) -> Bool {
-        guard canTransfer(urls, to: directory, move: move) else { return false }
+        guard canTransfer(urls, to: directory, move: move), !refusesOpenProtectedFolder(urls) else { return false }
         let clipboardCount = pasteboard.changeCount
         if SFTPBrowsing.isSFTP(directory) || urls.contains(where: { SFTPBrowsing.isSFTP($0) }) {
             let affected = Set((urls.map(\.explorerParent) + [directory]).map(\.explorerIdentity))
@@ -390,16 +398,88 @@ final class FileCommands: NSObject, NSWindowDelegate {
             }
         }
     }
+    // MARK: Items of a cloud or of a server dragged to another app
+
+    private struct Promised { let source: URL, name: String, destination: URL, done: @Sendable (Error?) -> Void }
+    private var promised: [Promised] = []
+    /// Another app (the Finder) took an item of a cloud or of a server and says where it goes.
+    /// The items of one drag arrive one by one: they are gathered for a moment and make one
+    /// operation, with its row in the operations window.
+    func deliverPromised(_ source: URL, name: String, to destination: URL, done: @escaping @Sendable (Error?) -> Void) {
+        guard !shuttingDown, destination.isFileURL, CloudAccounts.shared.allows([source], .download) else {
+            done(CocoaError(.userCancelled)); return
+        }
+        promised.append(Promised(source: source, name: name, destination: destination, done: done))
+        guard promised.count == 1 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.startPromised() }
+    }
+    private func startPromised() {
+        let batch = promised
+        promised = []
+        guard !batch.isEmpty else { return }
+        let pending = PromisedAnswers(batch.map(\.done))
+        let folders = Set(batch.map { $0.destination.deletingLastPathComponent().explorerIdentity })
+        let servers = Set(batch.indices.filter { SFTPBrowsing.isSFTP(batch[$0].source) })
+        let job = run("cloud.transfer.title", refreshing: folders) { job in
+            defer { pending.finish(CocoaError(.userCancelled)) }
+            // Downloaded whole to a folder of the app's own, then moved to the place and name the
+            // other app chose: nothing unfinished shows there.
+            let staging = FileManager.default.temporaryDirectory.appendingPathComponent("MyExplorer-Drag-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: staging) }
+            // Items of the same name (from different folders) go in rounds, each in its own folder.
+            var rounds: [[Int]] = []
+            for index in batch.indices {
+                if let round = rounds.firstIndex(where: { round in !round.contains { batch[$0].name == batch[index].name } }) {
+                    rounds[round].append(index)
+                } else { rounds.append([index]) }
+            }
+            var delivered: [URL] = []
+            for (number, round) in rounds.enumerated() {
+                let folder = staging.appendingPathComponent(String(number), isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let sources = round.map { batch[$0].source }
+                let progress: @Sendable (StorageTransferProgress) -> Void = { progress in
+                    Task { @MainActor in self.updateProgress(progress, job: job) }
+                }
+                if round.contains(where: servers.contains) {
+                    _ = try await Self.files.guarded(reading: sources, writing: [folder]) {
+                        try await SFTPBrowsing.transfers.copy(sources, to: folder, resolveConflict: { conflict in
+                            await self.resolveConflict(conflict, job: job)
+                        }, progress: progress)
+                    }
+                } else {
+                    _ = try await Self.files.copy(sources, to: folder, resolveConflict: { conflict in
+                        await self.resolveConflict(conflict, job: job)
+                    }, progress: progress)
+                }
+                try Task.checkCancellation()
+                for index in round {
+                    let item = batch[index]
+                    do {
+                        try FileManager.default.moveItem(at: folder.appendingPathComponent(item.name), to: item.destination)
+                        delivered.append(item.destination)
+                        pending.answer(index, nil)
+                    } catch {
+                        // Left out by the copy (a link to a folder on a server), or the place is gone.
+                        pending.answer(index, error)
+                    }
+                }
+            }
+            return delivered
+        }
+        if job == nil { pending.finish(CocoaError(.userCancelled)) }
+    }
     func rename(_ entry: FileEntry) {
         guard !shuttingDown, entry.url.isFileURL || SFTPBrowsing.isSFTP(entry.url) else { return }
-        askName(title: "command.rename", initial: entry.name) { name in
+        askName(title: "command.rename", initial: entry.editableName) { name in
             self.rename(entry, to: name)
         }
     }
     /// Several items of one folder: the batch rename sheet, then the renames in two steps.
     func renameBatch(_ entries: [FileEntry]) {
         guard !shuttingDown, let window = owner?.window, let folder = entries.first?.url.deletingLastPathComponent(),
-              entries.allSatisfy({ $0.url.isFileURL }) else { return }
+              entries.allSatisfy({ $0.url.isFileURL }), !refusesOpenProtectedFolder(entries.map(\.url)) else { return }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         let dialog = BatchRenameDialog(sources: entries.map(\.url), names: names)
         batchRenameDialog = dialog
@@ -413,6 +493,14 @@ final class FileCommands: NSObject, NSWindowDelegate {
     }
     func rename(_ entry: FileEntry, to name: String) {
         guard !shuttingDown else { return }
+        // A locked protected folder is renamed by its name alone; its package keeps the extension.
+        let name = entry.fileName(forTypedName: name)
+        if entry.isOpenSecureFolder, let vault = entry.secureFolderURL {
+            // Open: the folder and its package take the new name together.
+            if name != entry.name { owner?.secureFolders?.rename(vault, to: name) }
+            return
+        }
+        guard !refusesOpenProtectedFolder([entry.url]) else { return }
         // The new name shows at once, before the file system answers; a rename that fails puts
         // the old one back.
         let shown = owner?.showRename(of: entry, as: name) == true
@@ -480,6 +568,29 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
     }
 
+    /// New › Text file, PNG image, JPEG image, Markdown file: only in a folder of this Mac.
+    func canCreateFile(in directory: URL) -> Bool { !shuttingDown && directory.isFileURL }
+
+    /// As New Folder on this Mac: the file is made at once with the first free default name
+    /// ("New text file.txt", "New text file (2).txt"...), and the window opens its name for
+    /// editing. Escape keeps the file, as in Windows.
+    func newFile(_ template: NewFileTemplate, in directory: URL) {
+        guard canCreateFile(in: directory) else { return }
+        let base = L10n.text(template.localizationKey + ".name")
+        run("command.new") { job in
+            let contents = try template.contents()
+            var suffix = 1
+            let url: URL
+            while true {
+                let name = (suffix == 1 ? base : "\(base) (\(suffix))") + "." + template.pathExtension
+                do { url = try await Self.files.newFile(in: directory, name: name, contents: contents); break }
+                catch let failure as FileMutationFailure where failure.reason == .conflict && suffix < 10_000 { suffix += 1 }
+            }
+            await MainActor.run { job.owner?.folderCreated(url) }
+            return [url]
+        }
+    }
+
     /// Escape while naming the folder New Folder made cancels the creation: the folder goes away
     /// while it is still empty, and otherwise stays as it is, without an error.
     func discardNewFolder(_ url: URL) {
@@ -514,7 +625,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
     }
     func trash(_ entries: [FileEntry]) {
-        guard !shuttingDown, !entries.isEmpty, CloudAccounts.shared.allows(entries.map(\.url), .delete) else { return }
+        guard !shuttingDown, !entries.isEmpty, CloudAccounts.shared.allows(entries.map(\.url), .delete),
+              !refusesOpenProtectedFolder(entries.map(\.url)) else { return }
         if entries.contains(where: { SFTPBrowsing.isSFTP($0.url) }) { deleteOnServer(entries); return }
         run("command.delete") { job in
             var plan = try await AppAutomation.deletion.plan(sources: entries.map(\.url), recursive: true, entryLimit: Self.deletionLimit)
@@ -600,7 +712,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// (`LocalTransferRecovery`). Automation keeps its own, smaller limit.
     static let deletionLimit = 100_000
     func compress(_ entries: [FileEntry], in directory: URL) {
-        guard !shuttingDown, !entries.isEmpty, directory.isFileURL, entries.allSatisfy({ $0.url.isFileURL }) else { return }
+        guard !shuttingDown, !entries.isEmpty, directory.isFileURL, entries.allSatisfy({ $0.url.isFileURL }),
+              !refusesOpenProtectedFolder(entries.map(\.url)) else { return }
         let base = entries.count == 1 ? entries[0].name : L10n.text("archive.default")
         let destination = availableURL(name: base, ext: "zip", in: directory)
         run("command.compress") { _ in [try await Self.files.compress(entries.map(\.url), to: destination)] }
@@ -641,15 +754,13 @@ final class FileCommands: NSObject, NSWindowDelegate {
         guard entries.count > 1 else { if let entry = entries.first { properties(entry) }; return }
         guard !shuttingDown, let window = owner?.window else { return }
         let language = L10n.current
-        let alert = NSAlert()
-        alert.messageText = language.text("status.items.\(language.pluralCategory(entries.count))", language.number(entries.count))
-        alert.icon = NSImage(named: NSImage.multipleDocumentsName)
+        let title = language.text("status.items.\(language.pluralCategory(entries.count))", language.number(entries.count))
         let kinds = Set(entries.map { language.fileKind($0) })
         let parents = Set(entries.map { $0.url.explorerParent.explorerIdentity })
         let location = parents.count == 1 ? CloudAccounts.shared.address(for: entries[0].url.explorerParent) : nil
         let local = entries.filter { $0.url.isFileURL && !$0.isSymbolicLink }
         var size = language.text("properties.calculating"), contents = size
-        let text = NSTextView()
+        let (scroll, text) = PropertiesWindow.detailsView()
         func render() {
             let details = [
                 (L10n.text("column.kind"), kinds.count == 1 ? kinds.first! : L10n.text("properties.multiple_kinds")),
@@ -658,11 +769,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
             ] + (location.map { [(L10n.text("properties.path"), $0)] } ?? [])
             text.string = details.map { $0.0 + "\n" + $0.1 }.joined(separator: "\n\n")
         }
-        text.isEditable = false
-        text.drawsBackground = false
-        text.font = .systemFont(ofSize: NSFont.systemFontSize)
         render()
-        text.setAccessibilityLabel(L10n.text("command.properties"))
         // What the listing already knows (cloud items, links) counts as it is; local folders are walked.
         let known = entries.filter { !local.contains($0) }
         let knownTotal = known.reduce(DirectorySize.Total(bytes: 0, files: 0, folders: 0)) { total, entry in
@@ -699,26 +806,23 @@ final class FileCommands: NSObject, NSWindowDelegate {
             } ?? "—"
             render()
         }
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 210))
-        scroll.hasVerticalScroller = true
-        text.frame.size.width = scroll.contentSize.width
-        text.autoresizingMask = [.width]
-        text.textContainer?.widthTracksTextView = true
-        scroll.documentView = text
-        alert.accessoryView = scroll
-        alert.addButton(withTitle: L10n.text("dialog.confirm"))
-        let escape = alert.closingOnEscape(over: window)
-        alert.beginSheetModal(for: window) { _ in
-            escape.stop()
-            work.cancel()
-        }
+        present(PropertiesWindow(name: title, icon: NSImage(named: NSImage.multipleDocumentsName), details: text, content: [scroll],
+                                 extras: [], cancels: false) { _ in work.cancel() }, over: window)
     }
+    /// Properties is a window of its own, as in Windows and in the Finder: it can be moved, the
+    /// folder behind stays usable, and several can be open. Kept here until each one closes.
+    private func present(_ properties: PropertiesWindow, over window: NSWindow) {
+        propertiesWindows.append(properties)
+        properties.closed = { [weak self, weak properties] in self?.propertiesWindows.removeAll { $0 === properties } }
+        properties.showWindow(nil)
+        properties.window?.makeKeyAndOrderFront(nil)
+    }
+    private var propertiesWindows: [PropertiesWindow] = []
+    /// The Properties window opened last and still open, for the graphical tests.
+    var propertiesWindow: PropertiesWindow? { propertiesWindows.last }
     func properties(_ entry: FileEntry) {
         guard !shuttingDown, let window = owner?.window else { return }
-        let alert = NSAlert()
-        alert.window.representedURL = entry.url
-        alert.messageText = entry.name
-        alert.icon = entry.url.isFileURL ? NSWorkspace.shared.icon(forFile: entry.url.path) : NSWorkspace.shared.icon(for: UTType(filenameExtension: entry.url.pathExtension) ?? .data)
+        let icon = entry.url.isFileURL ? NSWorkspace.shared.icon(forFile: entry.url.path) : NSWorkspace.shared.icon(for: UTType(filenameExtension: entry.url.pathExtension) ?? .data)
         // A local folder (or package) has its size added up away from the main thread while the
         // window is open; a file's size is already known from the listing, or read once here.
         let measuresFolder = entry.isDirectory && entry.url.isFileURL && !entry.isSymbolicLink
@@ -729,7 +833,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         // An SFTP item shows its permission bits, asked of the server ("rwxr-xr-x").
         let isSFTP = SFTPBrowsing.isSFTP(entry.url)
         var permissions = L10n.text("properties.calculating")
-        let text = NSTextView()
+        let (scroll, text) = PropertiesWindow.detailsView()
         func render() {
             let details = [
                 (L10n.text("column.kind"), L10n.current.fileKind(entry)),
@@ -742,11 +846,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
             text.string = details.map { $0.0 + "\n" + $0.1 }.joined(separator: "\n\n") + tagsText
             propertiesTextForSmoke = text.string
         }
-        text.isEditable = false
-        text.drawsBackground = false
-        text.font = .systemFont(ofSize: NSFont.systemFontSize)
         render()
-        text.setAccessibilityLabel(L10n.text("command.properties"))
         var measuring: Task<DirectorySize.Total?, Never>?
         if isSFTP {
             Task { [weak text] in
@@ -776,31 +876,15 @@ final class FileCommands: NSObject, NSWindowDelegate {
                 render()
             }
         }
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 210))
-        scroll.hasVerticalScroller = true
-        text.frame.size.width = scroll.contentSize.width
-        text.autoresizingMask = [.width]
-        text.textContainer?.widthTracksTextView = true
-        scroll.documentView = text
-        alert.accessoryView = scroll
-        alert.addButton(withTitle: L10n.text("dialog.confirm"))
-        let editableItem = entry.url.isFileURL && entry.secureFolderURL == nil && !entry.isSymbolicLink && !SecureFolderService.isSessionURL(entry.url)
+        let editableItem = entry.url.isFileURL && !entry.isLockedSecureFolder && !entry.isSymbolicLink
         // Locked and Comments, as in the Finder's Get Info: read away from the main thread, written
         // when the window closes (except Cancel), and only if the item is still the one shown.
         let finder = editableItem ? PropertiesFinderFields() : nil
         if let finder {
-            let stack = NSStackView(views: [scroll, finder.locked, finder.commentsTitle, finder.commentsScroll])
-            stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
-            stack.setFrameSize(NSSize(width: 440, height: 210 + 8 + 22 + 8 + 18 + 8 + 70))
-            alert.accessoryView = stack
             finder.load(entry.url)
             propertiesFields = finder
         }
         if editableItem {
-            alert.addButton(withTitle: L10n.text("permissions.title"))
-            alert.addButton(withTitle: L10n.text("search.tags_edit"))
-            let cancel = alert.addButton(withTitle: L10n.text("dialog.cancel"))
-            cancel.keyEquivalent = "\u{1b}"
             Task { [weak text] in
                 let tags = try? await Task.detached(priority: .utility) { try FinderTags.read(entry.url) }.value
                 guard let tags, !tags.isEmpty, text != nil else { return }
@@ -808,24 +892,29 @@ final class FileCommands: NSObject, NSWindowDelegate {
                 render()
             }
         }
-        // With Cancel, Escape is Cancel; without it (nothing to edit), Escape closes as OK does.
-        let cancelCode = NSApplication.ModalResponse(NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1)
-        let escape = alert.closingOnEscape(over: window, returnCode: editableItem ? cancelCode : .alertFirstButtonReturn)
-        alert.beginSheetModal(for: window) { response in
-            escape.stop()
+        // With Cancel, Escape and the close button are Cancel; without it (nothing to edit) they
+        // close as Confirm does.
+        let properties = PropertiesWindow(name: entry.name, icon: icon, details: text,
+                                          content: [scroll] + (finder.map { [$0.locked, $0.commentsTitle, $0.commentsScroll] } ?? []),
+                                          extras: editableItem ? [L10n.text("permissions.title"), L10n.text("search.tags_edit")] : [],
+                                          cancels: editableItem) { [weak self, weak window] response in
             measuring?.cancel()
-            self.propertiesFields = nil
-            guard editableItem else { return }
-            guard response != cancelCode else { return }
-            // Saved before another sheet takes the window.
+            guard let self else { return }
+            if let finder, self.propertiesFields === finder { self.propertiesFields = nil }
+            guard editableItem, response != PropertiesWindow.cancel else { return }
+            // What follows hangs on the folder's window; without it, on whichever is in front.
+            guard let window = window.flatMap({ $0.isVisible ? $0 : nil }) ?? self.owner?.window else { return }
+            // Saved before a sheet takes the window.
             if let finder { self.saveFinderFields(finder, entry: entry, window: window) }
             if response == .alertSecondButtonReturn { PermissionsDialog.present(for: entry, in: window) }
             if response == .alertThirdButtonReturn { SearchTagEditor.present(urls: [entry.url], owner: window) }
         }
+        properties.window?.representedURL = entry.url
+        present(properties, over: window)
     }
-    /// The text of the last Properties sheet, for the graphical tests.
+    /// The text of the last Properties window, for the graphical tests.
     private(set) var propertiesTextForSmoke = ""
-    /// The Locked box and the Comments field of the open Properties sheet, for the graphical tests.
+    /// The Locked box and the Comments field of the open Properties window, for the graphical tests.
     private(set) var propertiesFields: PropertiesFinderFields?
 
     private func saveFinderFields(_ finder: PropertiesFinderFields, entry: FileEntry, window: NSWindow) {
@@ -1347,6 +1436,137 @@ final class ProgressThrottle: @unchecked Sendable {
         guard final || now.timeIntervalSince(last) >= interval else { return false }
         last = now
         return true
+    }
+}
+
+/// Properties: a window that can be moved, with the item's icon and name, what is known about it
+/// and the buttons. Not a sheet nor modal: the folder behind stays usable.
+@MainActor
+final class PropertiesWindow: DialogWindowController {
+    /// What Cancel, Escape and the close button answer when there is something to cancel.
+    static let cancel = NSApplication.ModalResponse(NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1)
+    static let width: CGFloat = 440
+
+    /// The scrolling text of the details: sized by constraints, since it lives in a stack.
+    static func detailsView() -> (NSScrollView, NSTextView) {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: 210))
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.isEditable = false
+        text.drawsBackground = false
+        text.font = .systemFont(ofSize: NSFont.systemFontSize)
+        text.textColor = .labelColor
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.minSize = NSSize(width: 0, height: 0)
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.setAccessibilityLabel(L10n.text("command.properties"))
+        scroll.documentView = text
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.widthAnchor.constraint(equalToConstant: width).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 210).isActive = true
+        return (scroll, text)
+    }
+
+    let details: NSTextView
+    /// Called when the window is gone, however it closed.
+    var closed: (() -> Void)?
+    private var completion: ((NSApplication.ModalResponse) -> Void)?
+    private let dismissal: NSApplication.ModalResponse
+
+    /// `extras`: the second and third buttons (Permissions, Finder tags), answered as an alert's.
+    init(name: String, icon: NSImage?, details: NSTextView, content: [NSView], extras: [String], cancels: Bool,
+         completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        self.details = details
+        self.completion = completion
+        dismissal = cancels ? Self.cancel : .alertFirstButtonReturn
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width + 40, height: 300),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = name + " — " + L10n.text("command.properties")
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        super.init(window: window)
+        window.delegate = self
+
+        let image = NSImageView(image: icon ?? NSImage())
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.translatesAutoresizingMaskIntoConstraints = false
+        image.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        image.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        image.setAccessibilityElement(false)
+        let title = NSTextField(wrappingLabelWithString: name)
+        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize + 2)
+        title.maximumNumberOfLines = 3
+        title.lineBreakMode = .byTruncatingMiddle
+        title.isSelectable = true
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let header = NSStackView(views: [image, title])
+        header.orientation = .horizontal; header.alignment = .centerY; header.spacing = 12
+
+        func button(_ text: String, _ code: NSApplication.ModalResponse) -> NSButton {
+            let button = NSButton(title: text, target: self, action: #selector(answer(_:)))
+            button.tag = code.rawValue
+            return button
+        }
+        var rows: [NSView] = [header] + content
+        if !extras.isEmpty {
+            let codes: [NSApplication.ModalResponse] = [.alertSecondButtonReturn, .alertThirdButtonReturn]
+            let row = NSStackView(views: zip(extras, codes).map { button($0, $1) })
+            row.orientation = .horizontal; row.spacing = 8
+            rows.append(row)
+        }
+        let confirm = button(L10n.text("dialog.confirm"), .alertFirstButtonReturn)
+        confirm.keyEquivalent = "\r"
+        let cancelButton = button(L10n.text("dialog.cancel"), Self.cancel)
+        cancelButton.keyEquivalent = "\u{1b}"
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let last = NSStackView(views: [spacer] + (cancels ? [cancelButton] : []) + [confirm])
+        last.orientation = .horizontal; last.spacing = 8
+        rows.append(last)
+
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
+        stack.setCustomSpacing(14, after: header)
+        if let before = rows.dropLast().last { stack.setCustomSpacing(16, after: before) }
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for row in [header, last] { row.widthAnchor.constraint(equalToConstant: Self.width).isActive = true }
+        let root = NSView()
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: root.topAnchor), stack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor), stack.trailingAnchor.constraint(equalTo: root.trailingAnchor)
+        ])
+        window.contentView = root
+        window.setContentSize(root.fittingSize)
+        window.initialFirstResponder = confirm
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func answer(_ sender: NSButton) { finish(NSApplication.ModalResponse(sender.tag)) }
+    /// Escape.
+    override func cancelOperation(_ sender: Any?) { finish(dismissal) }
+
+    /// Answers once and closes; also what the graphical tests press.
+    func finish(_ response: NSApplication.ModalResponse) {
+        guard let completion else { return }
+        self.completion = nil
+        // A comment being typed is taken as it is.
+        window?.makeFirstResponder(nil)
+        completion(response)
+        window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // The close button.
+        if let completion { self.completion = nil; completion(dismissal) }
+        closed?()
+        closed = nil
     }
 }
 

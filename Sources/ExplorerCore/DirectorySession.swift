@@ -80,6 +80,16 @@ public final class DirectorySession {
 
     public func forgetCloudHistory(_ id: UUID) { history.forgetCloudConnection(id) }
 
+    /// A protected folder was locked (or took another name): the places inside it leave the
+    /// history, and a tab that was inside reads `fallback` instead, with `selection` selected.
+    @discardableResult
+    public func leave(where gone: @escaping (URL) -> Bool, to fallback: URL, selecting selection: Set<String>) -> Task<Void, Never>? {
+        let wasLoadingGone = loadingURL.map(gone) == true
+        guard history.leave(where: gone, to: fallback, selecting: selection) || wasLoadingGone else { return nil }
+        entries = []
+        return navigate(.reload, selecting: selection)
+    }
+
     public func remember(selection: Set<String>, scrollOffset: Double) {
         history.remember(selection: selection, scrollOffset: scrollOffset)
     }

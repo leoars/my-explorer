@@ -56,10 +56,15 @@ public final class FileClipboard {
     /// A lightweight drag reference. Regular local files are interoperable with other apps.
     /// Directories and symlinks use a private reference, avoiding a recursive export scan on the UI thread.
     /// Their actual transfer is validated asynchronously by My Explorer's transfer engine.
-    public static func pasteboardWriter(for url: URL) -> (any NSPasteboardWriting)? {
+    ///
+    /// An item of a cloud or of a server, given its `name` and who writes it (`promises`), is
+    /// also a file promise: another app (the Finder) asks for it to be written where it is dropped.
+    public static func pasteboardWriter(for url: URL, name: String? = nil, directory: Bool = false,
+                                        promises: (any NSFilePromiseProviderDelegate)? = nil) -> (any NSPasteboardWriting)? {
         guard validLocation(url) else { return nil }
         if url.isFileURL {
-            guard !LocalTransferRecovery.isProtected(url) else { return nil }
+            // An open protected folder (a mounted volume) is not dragged or copied whole.
+            guard !LocalTransferRecovery.isProtected(url), !SecureFolderService.holdsOpenFolder(url) else { return nil }
             var metadata = Darwin.stat()
             guard lstat(url.path, &metadata) == 0 else { return nil }
             switch metadata.st_mode & S_IFMT {
@@ -69,6 +74,14 @@ public final class FileClipboard {
             }
         }
         guard let data = try? JSONEncoder().encode([url.absoluteString]) else { return nil }
+        if !url.isFileURL, let promises, let name, !name.isEmpty, name != ".", name != "..",
+           !name.contains("/"), !name.utf8.contains(0) {
+            let type = directory ? UTType.folder : UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
+            let promise = RemoteFilePromise(location: url, name: name, reference: data)
+            promise.fileType = type.identifier
+            promise.delegate = promises
+            return promise
+        }
         let item = NSPasteboardItem()
         item.setData(data, forType: locationsType)
         return item
@@ -188,6 +201,29 @@ public final class FileClipboard {
         }
         guard let remote = RemoteLocation.parse(url), !remote.key.contains("\\") else { return false }
         return remote.key.split(separator: "/").allSatisfy { $0 != "." && $0 != ".." }
+    }
+}
+
+/// An item of a cloud or of a server being dragged: the app's own lists read the reference to
+/// it, as before, and another app receives the promise of a file.
+public final class RemoteFilePromise: NSFilePromiseProvider, @unchecked Sendable {
+    public let location: URL
+    public let name: String
+    private let reference: Data
+    private static let referenceType = NSPasteboard.PasteboardType("io.github.leoars.myexplorer.locations")
+
+    init(location: URL, name: String, reference: Data) {
+        self.location = location; self.name = name; self.reference = reference
+        super.init()
+    }
+    public override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
+        super.writableTypes(for: pasteboard) + [Self.referenceType]
+    }
+    public override func writingOptions(forType type: NSPasteboard.PasteboardType, pasteboard: NSPasteboard) -> NSPasteboard.WritingOptions {
+        type == Self.referenceType ? [] : super.writingOptions(forType: type, pasteboard: pasteboard)
+    }
+    public override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
+        type == Self.referenceType ? reference : super.pasteboardPropertyList(forType: type)
     }
 }
 

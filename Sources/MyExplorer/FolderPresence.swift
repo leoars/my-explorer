@@ -11,6 +11,9 @@ final class FolderPresence {
     static let shared = FolderPresence()
     static let didChange = Notification.Name("MyExplorer.FolderPresence.didChange")
 
+    /// Whether a folder is inside a locked protected folder the app knows of: not on disk until
+    /// that folder is opened, and still a favorite or a recent folder (opening it asks the password).
+    var isInsideLockedFolder: ((URL) -> Bool)?
     private var known: [String: Bool] = [:]
     private var pending = Set<String>()
     #if APP_STORE
@@ -21,6 +24,7 @@ final class FolderPresence {
     func exists(_ url: URL) -> Bool {
         // A cloud folder is there while its connection is: nothing on disk to check.
         if let location = RemoteLocation.parse(url) { return CloudAccounts.shared.connections.contains { $0.id == location.connectionID } }
+        if isInsideLockedFolder?(url) == true { return true }
         let path = url.path
         check(path)
         return known[path] ?? true

@@ -36,6 +36,21 @@ public struct NavigationHistory: Equatable, Sendable {
         forward.removeAll()
     }
 
+    /// Leaves the places that are gone (a protected folder that was locked or renamed): Back and
+    /// Forward skip them, and when the current place is one of them it becomes `fallback`, with
+    /// `selection` selected. Returns whether the current place changed.
+    @discardableResult
+    mutating func leave(where gone: (URL) -> Bool, to fallback: URL, selecting selection: Set<String>) -> Bool {
+        back.removeAll { gone($0.url) }
+        forward.removeAll { gone($0.url) }
+        let moved = gone(current.url)
+        if moved { current = LocationSnapshot(url: fallback, selectedPaths: selection) }
+        // The place before or after may now be the current one: no step that leads nowhere.
+        while let last = back.last, last.url.explorerIdentity == current.url.explorerIdentity { back.removeLast() }
+        while let next = forward.last, next.url.explorerIdentity == current.url.explorerIdentity { forward.removeLast() }
+        return moved
+    }
+
     mutating func forgetCloudConnection(_ id: UUID) {
         back.removeAll { RemoteLocation.parse($0.url)?.connectionID == id }
         forward.removeAll { RemoteLocation.parse($0.url)?.connectionID == id }

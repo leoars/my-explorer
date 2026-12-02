@@ -73,12 +73,13 @@ struct FolderShortcutsTests {
         #expect((defaults.array(forKey: FolderShortcuts.recentsKey) ?? []).count == 20)
     }
 
-    @Test func lockingAProtectedFolderForgetsTheRecentFoldersInsideIt() throws {
+    @Test func recentFoldersInsideAProtectedFolderAreKeptWhileItIsLocked() throws {
         let (shortcuts, defaults, suite) = try store()
         defer { defaults.removePersistentDomain(forName: suite) }
-        for path in ["/Volumes/Cofre", "/Volumes/Cofre/Contas", "/Volumes/Cofre 2", "/Users/a"] { shortcuts.recordVisit(url(path)) }
-        shortcuts.forgetRecents(inside: [url("/Volumes/Cofre")])
-        #expect(shortcuts.visibleRecents(exists: always).map(\.path) == ["/Users/a", "/Volumes/Cofre 2"])
+        for path in ["/Volumes/Cofre", "/Volumes/Cofre/Contas", "/Users/a"] { shortcuts.recordVisit(url(path)) }
+        // Locked, the folders inside are not on disk: whoever lists them says they are still there.
+        #expect(shortcuts.visibleRecents(exists: { $0.path == "/Users/a" }).map(\.path) == ["/Users/a"])
+        #expect(shortcuts.visibleRecents(exists: always).map(\.path) == ["/Users/a", "/Volumes/Cofre/Contas", "/Volumes/Cofre"])
     }
 
     @Test func settingsDefaultToShowingBothAndDamagedValuesAreIgnored() throws {
@@ -160,14 +161,6 @@ struct FolderShortcutsTests {
         #expect(FolderShortcuts.isExcludedPlace(URL(string: "myexplorer-trash:///")!))
         #expect(!FolderShortcuts.isExcludedPlace(url("/Users/a/Trash notes")))
         #expect(!FolderShortcuts.isExcludedPlace(url("/Users/a/Documents")))
-    }
-
-    @Test func forgettingEverythingUnderTheRootEmptiesTheRecentFolders() throws {
-        let (shortcuts, defaults, suite) = try store()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        for path in ["/a", "/b/c"] { shortcuts.recordVisit(url(path)) }
-        shortcuts.forgetRecents(inside: [url("/")])
-        #expect(shortcuts.visibleRecents(exists: always).isEmpty)
     }
 
     @Test func realFoldersOnlyCountWhenTheyExist() throws {

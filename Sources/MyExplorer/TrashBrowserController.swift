@@ -92,6 +92,18 @@ final class TrashBrowserController: DialogWindowController, NSTableViewDataSourc
         watchers.removeAll()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
+    /// Protected folders are about to be locked (`folders`: where they are open): the Trash
+    /// inside each is no longer watched or being listed, so that nothing here holds the volume.
+    func conceal(_ folders: [URL]) {
+        let places = folders.map { SecureFolderMounts.plain($0.standardizedFileURL.path) }
+        load?.cancel(); load = nil
+        for root in Array(watchers.keys) {
+            let path = SecureFolderMounts.plain(root.standardizedFileURL.path)
+            guard places.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { continue }
+            watchers.removeValue(forKey: root)?.stop()
+        }
+    }
+
     private func watch(_ roots: [URL]) {
         let desired = Set(roots)
         for root in Set(watchers.keys).subtracting(desired) { watchers.removeValue(forKey: root)?.stop() }
@@ -157,6 +169,15 @@ final class TrashBrowserController: DialogWindowController, NSTableViewDataSourc
         Task { await SandboxAccess.shared.request(.disk, in: window); refresh() }
     }
     #endif
+
+    /// For the graphical tests: what the window lists, whether it is at rest, and Restore pressed
+    /// on the items chosen.
+    var listedForSmoke: [TrashEntry] { entries }
+    var isIdleForSmoke: Bool { load == nil && !working }
+    func putBackForSmoke(_ chosen: (TrashEntry) -> Bool) {
+        table.selectRowIndexes(IndexSet(entries.indices.filter { chosen(entries[$0]) }), byExtendingSelection: false)
+        restore.performClick(nil)
+    }
 
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

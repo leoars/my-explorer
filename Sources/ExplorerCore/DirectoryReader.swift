@@ -9,7 +9,11 @@ public struct FileEntry: Identifiable, Equatable, Sendable {
     public let name: String
     public let isDirectory: Bool
     public let isPackage: Bool
+    /// The package of the protected folder this row stands for. Locked, the row is the package
+    /// itself (shown without its extension); open, the row is the folder, mounted beside it.
     public let secureFolderURL: URL?
+    /// The row is an open protected folder: a real folder, where it always was.
+    public let isOpenSecureFolder: Bool
     public let isSymbolicLink: Bool
     public let isAlias: Bool
     public let size: Int64?
@@ -17,16 +21,28 @@ public struct FileEntry: Identifiable, Equatable, Sendable {
     public let canRemoveICloudDownload: Bool
     public let iCloudAvailability: ICloudAvailability?
     public let kind: String
-    public var canNavigate: Bool { isDirectory && !isPackage && secureFolderURL == nil }
+    public var canNavigate: Bool { isDirectory && !isPackage && (secureFolderURL == nil || isOpenSecureFolder) }
+    /// A protected folder that asks for its password before it opens.
+    public var isLockedSecureFolder: Bool { secureFolderURL != nil && !isOpenSecureFolder }
+    /// The name as typed when renaming: a locked protected folder goes by its name without the
+    /// package's extension, which `fileName(forTypedName:)` puts back.
+    public var editableName: String {
+        isLockedSecureFolder && SecureFolderService.isVault(url) ? SecureFolderService.folderName(ofVault: url) : name
+    }
+    public func fileName(forTypedName typed: String) -> String {
+        guard isLockedSecureFolder, SecureFolderService.isVault(url), !typed.lowercased().hasSuffix(".myexplorervault") else { return typed }
+        return typed + "." + url.pathExtension
+    }
 
     public init(url: URL, name: String, isDirectory: Bool, isPackage: Bool = false,
                 isSymbolicLink: Bool = false, isAlias: Bool = false, size: Int64? = nil, modified: Date? = nil,
-                kind: String = "File", secureFolderURL: URL? = nil, iCloudAvailability: ICloudAvailability? = nil,
-                canRemoveICloudDownload: Bool = false) {
+                kind: String = "File", secureFolderURL: URL? = nil, isOpenSecureFolder: Bool = false,
+                iCloudAvailability: ICloudAvailability? = nil, canRemoveICloudDownload: Bool = false) {
         self.canRemoveICloudDownload = canRemoveICloudDownload
         self.iCloudAvailability = iCloudAvailability
         self.url = url; self.id = url.explorerIdentity; self.name = name; self.isDirectory = isDirectory
         self.secureFolderURL = secureFolderURL ?? (isDirectory && SecureFolderService.isVault(url) ? url : nil)
+        self.isOpenSecureFolder = isOpenSecureFolder && self.secureFolderURL != nil
         self.isPackage = isPackage; self.isSymbolicLink = isSymbolicLink; self.isAlias = isAlias
         self.size = size; self.modified = modified; self.kind = kind
     }
@@ -36,11 +52,14 @@ public struct FileEntry: Identifiable, Equatable, Sendable {
     public func renamed(to newName: String) -> FileEntry {
         let plainFile = !isDirectory && !isPackage && !isSymbolicLink
         let ext = (newName as NSString).pathExtension
+        // An open protected folder is renamed together with its package.
+        let package = isOpenSecureFolder ? url.deletingLastPathComponent().appendingPathComponent(newName + ".myexplorervault", isDirectory: true)
+            : (secureFolderURL == url ? nil : secureFolderURL)
         return FileEntry(url: url.deletingLastPathComponent().appendingPathComponent(newName, isDirectory: isDirectory),
                          name: newName, isDirectory: isDirectory, isPackage: isPackage, isSymbolicLink: isSymbolicLink,
                          isAlias: isAlias, size: size, modified: modified,
                          kind: plainFile ? (ext.isEmpty ? "File" : ext.uppercased()) : kind,
-                         secureFolderURL: secureFolderURL == url ? nil : secureFolderURL,
+                         secureFolderURL: package, isOpenSecureFolder: isOpenSecureFolder,
                          iCloudAvailability: iCloudAvailability, canRemoveICloudDownload: canRemoveICloudDownload)
     }
 }
@@ -108,6 +127,20 @@ public struct DirectoryReader: DirectoryReading {
             options: showHidden ? [] : [.skipsHiddenFiles])
         var entries: [FileEntry] = []
         entries.reserveCapacity(urls.count)
+        // One row per protected folder: open, its folder (mounted here) and not its package.
+        let resolvedDirectory = SecureFolderMounts.resolved(directoryURL)
+        var openFolders = SecureFolderMounts.shared.openFolders(inResolvedDirectory: resolvedDirectory)
+        if !openFolders.isEmpty {
+            // One of them gone from here: renamed from outside the app while open.
+            let names = Set(urls.map(\.lastPathComponent))
+            if !openFolders.keys.allSatisfy(names.contains) {
+                SecureFolderMounts.shared.followRenames(inResolvedDirectory: resolvedDirectory, names: names)
+                openFolders = SecureFolderMounts.shared.openFolders(inResolvedDirectory: resolvedDirectory)
+            }
+        }
+        let openPackages = Set(openFolders.values)
+        // A folder being opened: its mount point is there already, still empty and not yet the folder.
+        let openingFolders = SecureFolderMounts.shared.openingFolders(inResolvedDirectory: resolvedDirectory)
         let detailedICloud = inICloud && urls.count <= ICloudAvailability.detailedListingLimit
         for file in urls {
             try request.checkCancellation()
@@ -122,6 +155,9 @@ public struct DirectoryReader: DirectoryReading {
             let target = symbolic ? try? resolvedFile.resourceValues(
                 forKeys: [.isDirectoryKey, .isPackageKey]) : values
             let directory = target?.isDirectory == true
+            if !symbolic, directory, openPackages.contains(file.lastPathComponent) { continue }
+            if !symbolic, directory, openingFolders.contains(file.lastPathComponent), openFolders[file.lastPathComponent] == nil { continue }
+            let openPackage = symbolic || !directory ? nil : openFolders[file.lastPathComponent]
             // Treat a link to the package as a vault even when the link has a different name.
             let vault = symbolic ? Self.enclosingVault(resolvedFile) :
                 (directory && SecureFolderService.isVault(file) ? file : nil)
@@ -149,7 +185,8 @@ public struct DirectoryReader: DirectoryReading {
             entries.append(FileEntry(url: displayedURL, name: file.lastPathComponent,
                 isDirectory: directory, isPackage: package, isSymbolicLink: symbolic, isAlias: values?.isAliasFile == true,
                 size: values?.fileSize.map(Int64.init), modified: values?.contentModificationDate,
-                kind: kind, secureFolderURL: symbolic ? vault : nil, iCloudAvailability: iCloud, canRemoveICloudDownload: removable))
+                kind: kind, secureFolderURL: symbolic ? vault : openPackage.map { url.appendingPathComponent($0, isDirectory: true) },
+                isOpenSecureFolder: openPackage != nil, iCloudAvailability: iCloud, canRemoveICloudDownload: removable))
         }
         return EntryOrdering.sorted(entries)
     }
@@ -255,7 +292,10 @@ public enum EntryOrdering {
                               ascending: Bool = true, kindName: ((FileEntry) -> String)? = nil) -> [FileEntry] {
         entries.sorted { lhs, rhs in
             // Folders remain first, including when a column is sorted descending.
-            if lhs.canNavigate != rhs.canNavigate { return lhs.canNavigate }
+            // A protected folder keeps its place among them, locked or open.
+            let lhsFolder = lhs.canNavigate || lhs.isLockedSecureFolder && lhs.isDirectory
+            let rhsFolder = rhs.canNavigate || rhs.isLockedSecureFolder && rhs.isDirectory
+            if lhsFolder != rhsFolder { return lhsFolder }
             let comparison: ComparisonResult
             switch key {
             case .name: comparison = lhs.name.localizedStandardCompare(rhs.name)

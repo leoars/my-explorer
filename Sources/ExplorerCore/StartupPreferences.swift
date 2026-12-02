@@ -50,7 +50,9 @@ public final class StartupPreferences {
               let parsed = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let path = parsed.percentEncodedPath.removingPercentEncoding, !path.utf8.contains(0) else { return nil }
         if url.isFileURL {
-            guard !SecureFolderService.isSessionURL(url) else { return nil }
+            // The app saves a tab inside an open protected folder as the folder above it; a place
+            // inside is never what a launch starts from (it would be locked by then).
+            guard !SecureFolderService.isInsideOpenFolder(url) else { return nil }
             guard url.host == nil || url.host == "" || url.host?.lowercased() == "localhost", path.hasPrefix("/") else { return nil }
             let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
             guard !components.contains(where: { $0.lowercased().hasSuffix(".app") || isPrivateTemporaryComponent($0) }) else { return nil }

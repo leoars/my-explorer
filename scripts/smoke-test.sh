@@ -60,7 +60,7 @@ run_smoke() {
   local out="$fixture_root/smoke.stdout" err="$fixture_root/smoke.stderr"
   : > "$out"
   : > "$err"
-  open -n -W ${SFTP_SMOKE_CAPTURE:+--env "SFTP_SMOKE_CAPTURE=$SFTP_SMOKE_CAPTURE"} --stdout "$out" --stderr "$err" "$PWD/dist/My Explorer.app" --args "$@"
+  open -n -W ${SFTP_SMOKE_CAPTURE:+--env "SFTP_SMOKE_CAPTURE=$SFTP_SMOKE_CAPTURE"} ${PROPERTIES_SMOKE_PICTURE:+--env "PROPERTIES_SMOKE_PICTURE=$PROPERTIES_SMOKE_PICTURE"} --stdout "$out" --stderr "$err" "$PWD/dist/My Explorer.app" --args "$@"
   python3 - "$out" "$err" <<'PYLOG'
 import pathlib, sys
 output = "\n".join(pathlib.Path(path).read_text() for path in sys.argv[1:])
@@ -167,7 +167,7 @@ if [[ "$mode" == dialogs || "$mode" == all ]]; then
   if [[ "$mode" == dialogs ]]; then exit 0; fi
 fi
 if [[ "$mode" == vault || "$mode" == all ]]; then
-  run_smoke --smoke-test --vault-smoke --directory "$fixture_root" --light
+  run_smoke --smoke-test --vault-smoke --directory "$fixture_root" --light --preview "$PWD/.build/previews/vault.png"
   if [[ "$mode" == vault ]]; then exit 0; fi
 fi
 if [[ "$mode" == clipboard ]]; then

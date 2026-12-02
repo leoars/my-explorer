@@ -484,7 +484,8 @@ public actor AutomationService {
         try Task.checkCancellation()
         let grant = try checkedGrant(id, operation: operation)
         let path = AutomationOCRLocation.scopePath(try AutomationOCRLocation.normalized(url).path)
-        guard grant.localRoots.contains(where: { AutomationGrant.contains(AutomationOCRLocation.scopePath($0), path) }) else { throw AutomationError.forbidden }
+        guard !AutomationGrant.isInsideProtectedPackage(path),
+              grant.localRoots.contains(where: { AutomationGrant.contains(AutomationOCRLocation.scopePath($0), path) }) else { throw AutomationError.forbidden }
     }
     private func checkOCRDiscoveryGrant(_ id: UUID) throws {
         if (try? checkedGrant(id, operation: "files.ocr")) != nil { return }

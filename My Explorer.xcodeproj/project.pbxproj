@@ -1054,6 +1054,24 @@
 			<key>fileRef</key>
 			<string>E9CE62DD5A8A07741838A4E5</string>
 		</dict>
+		<key>C921848BABBC630470158645</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/RemoteDragPromises.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>4DB6E05DA46114C6C4032E76</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>C921848BABBC630470158645</string>
+		</dict>
 		<key>21420091387626C22A8FB600</key>
 		<dict>
 			<key>isa</key>
@@ -1471,6 +1489,7 @@
 				<string>BC89643FE752D1AC1971FC62</string>
 				<string>C62C6A5AF7A7702E3181A604</string>
 				<string>9FDFF3744B7CAA117F05A5BA</string>
+				<string>4DB6E05DA46114C6C4032E76</string>
 				<string>0F40C231A3F3D93524551575</string>
 				<string>6F833A99B9FC9B8137842F44</string>
 				<string>C25C8C0CBE9A4AD8D891BE3E</string>
@@ -1637,6 +1656,7 @@ fi
 				<string>DC6265487BEC52BD000BC0AD</string>
 				<string>77A9B42DCCDD068E06D7307A</string>
 				<string>E9CE62DD5A8A07741838A4E5</string>
+				<string>C921848BABBC630470158645</string>
 				<string>21420091387626C22A8FB600</string>
 				<string>AE326D2C886AA8EA8A72D0F7</string>
 				<string>E97D6CA120E26581B174FD86</string>
@@ -2003,9 +2023,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.7</string>
+				<string>1.0.9</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>72</string>
+				<string>74</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>
@@ -2041,9 +2061,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.7</string>
+				<string>1.0.9</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>72</string>
+				<string>74</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>

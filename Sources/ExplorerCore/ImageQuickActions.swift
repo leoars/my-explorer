@@ -16,7 +16,6 @@ public enum ImageQuickAction: String, CaseIterable, Sendable {
         guard !entries.isEmpty, entries.count <= 100, self == .pdf || entries.count == 1 else { return false }
         return entries.allSatisfy {
             $0.url.isFileURL && !$0.isDirectory && !$0.isAlias && !$0.isSymbolicLink
-            && !SecureFolderService.isSessionURL($0.url)
             && $0.iCloudAvailability != .onlineOnly && $0.iCloudAvailability != .downloading
             && Self.extensions.contains($0.url.pathExtension.lowercased())
         }
@@ -83,9 +82,8 @@ public enum ImageQuickAction: String, CaseIterable, Sendable {
 
     private static func read(_ url: URL) throws -> CGImage {
         try Task.checkCancellation()
-        guard !SecureFolderService.isSessionURL(url),
-              case .available(let path) = MediaFileAccess.availability(of: url),
-              !SecureFolderService.isSessionURL(path), DirectoryReader.enclosingVault(path) == nil,
+        guard case .available(let path) = MediaFileAccess.availability(of: url),
+              DirectoryReader.enclosingVault(path) == nil,
               let src = CGImageSourceCreateWithURL(path as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(src) == 1,
               let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],

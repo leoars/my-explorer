@@ -66,6 +66,8 @@ public enum LocalTransferRecovery {
         try Task.checkCancellation()
         guard url.isFileURL else { return }
         if isProtected(url) { throw LocalTransferFailure(.unsupportedEntry) }
+        // An open protected folder is a mounted volume: it does not go along with what holds it.
+        if SecureFolderService.holdsOpenFolder(url) { throw LocalTransferFailure(.unsupportedEntry) }
         var root = stat()
         guard lstat(url.path, &root) == 0 else { throw LocalTransferFailure(.io) }
         guard root.st_mode & S_IFMT == S_IFDIR else { return }

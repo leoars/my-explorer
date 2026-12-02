@@ -43,10 +43,17 @@ public struct AutomationGrant: Codable, Sendable, Identifiable {
         guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else { return false }
         let path = url.standardizedFileURL.path
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        guard !Self.isInsideProtectedPackage(path), !Self.isInsideProtectedPackage(resolved) else { return false }
         // Validate both names and resolved targets. A root symlink is frozen to its current target when granting.
         return localRoots.contains { root in
             Self.contains(root, path) && Self.contains(root, resolved)
         }
+    }
+    /// A protected folder's package (`Name.myexplorervault`) and what it holds are never reached,
+    /// locked or open, whatever the grant covers. Open, the folder is the ordinary folder `Name`
+    /// beside the package, under the grant like any other; locked, that folder does not exist.
+    public static func isInsideProtectedPackage(_ path: String) -> Bool {
+        path.split(separator: "/").contains { $0.lowercased().hasSuffix(".myexplorervault") }
     }
     public static func contains(_ root: String, _ path: String) -> Bool { path == root || (root == "/" ? path.hasPrefix("/") : path.hasPrefix(root + "/")) }
     public static func safeKey(_ key: String) -> Bool {

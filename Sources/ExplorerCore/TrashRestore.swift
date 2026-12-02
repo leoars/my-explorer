@@ -16,6 +16,13 @@ struct TrashIdentity: Hashable, Codable, Sendable {
         birthSeconds = info.st_birthtimespec.tv_sec
         birthNanos = info.st_birthtimespec.tv_nsec
     }
+
+    /// The same item; `acrossMounts` for a disk image's volume, which keeps everything of an
+    /// item but the device number from one mount to the next.
+    func matches(_ other: TrashIdentity, acrossMounts: Bool) -> Bool {
+        self == other || acrossMounts && inode == other.inode && type == other.type
+            && birthSeconds == other.birthSeconds && birthNanos == other.birthNanos
+    }
 }
 
 struct TrashRestoreOrigin: Codable, Sendable {

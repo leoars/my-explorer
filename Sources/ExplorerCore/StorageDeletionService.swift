@@ -603,7 +603,7 @@ private struct DeletionLocalSnapshot: Equatable, Sendable {
     private static func walk(parentFD: Int32, name: String, url: URL, depth: Int,
                              limits: StorageDeletionService.Limits, items: inout [URL: DeletionIdentity]) throws {
         if Task.isCancelled { throw StorageDeletionFailure(.cancelled) }
-        guard !LocalTransferRecovery.isProtected(url) else { throw StorageDeletionFailure(.unsupportedEntry) }
+        guard !LocalTransferRecovery.isProtected(url), !SecureFolderService.holdsOpenFolder(url) else { throw StorageDeletionFailure(.unsupportedEntry) }
         guard depth <= limits.depth, items.count < limits.entries else { throw StorageDeletionFailure(.limitExceeded) }
         var info = Darwin.stat()
         guard fstatat(parentFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw StorageDeletionFailure(errno == ENOENT ? .notFound : .io) }

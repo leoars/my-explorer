@@ -148,12 +148,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             case .preview: self?.windows.forEach { $0.updatePreviewVisibility() }
             }
         }
-        secureFolders.onUnlock = { [weak self] url in self?.controller?.addTab(at: url) }
-        secureFolders.onChange = { [weak self] in self?.windows.forEach { $0.refresh(nil) } }
+        // From the File menu: the folder opens in the tab in front, where it always was.
+        secureFolders.onUnlock = { [weak self] url in self?.controller?.navigate(.visit(url)) }
+        secureFolders.onChange = { [weak self] in
+            self?.windows.forEach { $0.secureFoldersChanged() }
+            self?.forgetPictures()
+            // A favorite or a recent folder inside a protected folder is there, open or locked.
+            FolderPresence.shared.recheck()
+        }
+        FolderPresence.shared.isInsideLockedFolder = { [weak self] in self?.secureFolders.lockedPlace($0) != nil }
+        secureFolders.onRename = { [weak self] old, new in self?.windows.forEach { $0.secureFolderRenamed(from: old, to: new) } }
         secureFolders.onConceal = { [weak self] roots in
             guard let self else { return }
             self.windows.forEach { $0.concealSecureFolders(roots) }
-            ExplorerStyle.folderShortcuts.forgetRecents(inside: roots)
+            self.forgetPictures()
             func affected(_ url: URL) -> Bool { roots.contains { SecureFolderCommands.contains(url, in: $0) } }
             if self.mediaViewer?.usesFiles(where: affected) == true { self.mediaViewer?.close() }
             if self.ocrViewer?.usesFiles(where: affected) == true { self.ocrViewer?.close() }
@@ -214,7 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if let plan {
                 for (index, state) in plan.tabs.enumerated() {
                     let tab = workspace.addTab(at: state.url, select: false, sortKey: state.sortKey, sortAscending: state.sortAscending,
-                        showHidden: state.showHidden, startLoading: false, restorationFallback: fallback)
+                        showHidden: state.showHidden, startLoading: false, restorationFallback: fallback,
+                        initialSelection: state.initialSelection)
                     if plan.fallbackReasons[index] != nil { fallbackTabs.insert(tab.id) }
                 }
                 workspace.select(workspace.tabs[plan.activeIndex].id)
@@ -368,11 +377,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller?.savePresentation()
         sessionSaveTask?.cancel(); sessionSaveTask = nil
         saveSession()
+        // Locking the protected folders on the way out moves the tabs that were inside; what was
+        // just saved (the folder above, the protected one selected) is what the next launch gets.
+        sessionFrozen = true
         mediaViewer?.close()
         ocrViewer?.close(); ocrBatchViewer?.close()
         FileCommands.shared.prepareToQuit()
         if let controller {
-            startupPreferences.remember(url: secureFolders.sessionURL(controller.workspace.activeTab?.session.history.current.url ?? controller.lastLocation))
+            startupPreferences.remember(url: secureFolders.sessionPlace(controller.workspace.activeTab?.session.history.current.url ?? controller.lastLocation).url)
         }
         if FileCommands.shared.isBusy { FileCommands.shared.cancel(nil) }
         // Return to the normal run loop before awaiting actor jobs. terminateLater can
@@ -385,6 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 #endif
                 FileCommands.shared.resumeAfterCancelledQuit()
                 terminationRequested = false
+                sessionFrozen = false
                 return
             }
             #if !APP_STORE
@@ -393,6 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 catch {
                     restartingForUpdate = false
                     terminationRequested = false
+                    sessionFrozen = false
                     FileCommands.shared.resumeAfterCancelledQuit()
                     updater.cancel()
                     updater.reportFailure()
@@ -573,9 +587,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
             self.saveSession()
-            self.startupPreferences.remember(url: self.secureFolders.sessionURL(url))
+            self.startupPreferences.remember(url: self.secureFolders.sessionPlace(url).url)
             self.requestQuit(nil)
         }
+    }
+
+    /// Pictures decoded from protected folders are kept in memory only, and not past their
+    /// locking: before it, and again once it is done (one may have been decoded in between).
+    private func forgetPictures() {
+        Thumbnails.shared.removeAll()
+        Task { await PreviewImageLoader.shared.removeAll() }
     }
 
     @objc private func requestQuit(_ sender: Any?) {
@@ -588,9 +609,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func captureSession() {
         guard let workspace = controller?.workspace, !workspace.tabs.isEmpty else { return }
+        let folders = controller?.secureFolders ?? secureFolders
         let tabs = workspace.tabs.map { tab in
-            SessionTabState(url: secureFolders.sessionURL(tab.session.history.current.url), sortKey: tab.sortKey,
-                sortAscending: tab.sortAscending, showHidden: tab.session.showHidden)
+            let place = folders.sessionPlace(tab.session.history.current.url)
+            return SessionTabState(url: place.url, sortKey: tab.sortKey, sortAscending: tab.sortAscending,
+                                   showHidden: tab.session.showHidden, selection: place.selection)
         }
         lastSessionState = (tabs, workspace.tabs.firstIndex { $0.id == workspace.activeID } ?? 0)
     }
@@ -1221,13 +1244,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         throw SmokeFailure.failed("Missing secure folder commands")
                     }
                     tab.filterQuery = "Notes"
+                    // A tab inside a folder being locked goes to the folder above; it is not closed.
                     controller.concealSecureFolders([directory])
-                    guard !controller.workspace.tabs.contains(where: { $0.id == tab.id }), controller.previewedURL == nil else {
-                        throw SmokeFailure.failed("Lock retained a secure listing or preview")
+                    guard controller.workspace.tabs.contains(where: { $0.id == tab.id }), controller.previewedURL == nil,
+                          tab.session.history.current.url.explorerIdentity == root.explorerIdentity,
+                          !tab.session.history.back.contains(where: { $0.url.explorerIdentity == directory.explorerIdentity }) else {
+                        throw SmokeFailure.failed("Lock retained a secure listing or preview, or did not leave for the folder above")
                     }
+                    try await waitForListing(controller)
                     try await testProtectFolderSetup(root: root, browser: controller)
                     try await testForgottenMaster(root: root)
-                    print("SMOKE PASS: master setup from Protect Folder, cancellation, conversion and secure tab concealment; a forgotten master: a new one made, one folder bound with its password and opened by the new master, another skipped and still opening with its own, the old master remembered binding it and then deleted, a new master with no folders asking nothing else, and I Forgot reached from the master settings")
+                    print("SMOKE PASS: master setup from Protect Folder, cancellation and conversion; a protected folder opened in its own place from a password sheet, in the same tab, with one row (the package while locked, the folder while open), entered again and reached by an address inside it without a second question, not copied, cut or deleted whole while open, renamed together with its package with the tab following, locked with the tabs inside sent to the folder above and the folder selected there, refused while another item has its name, an older image moved from Files to the root, a password sheet taken down by a lock, and what an interrupted run left mounted, with its mount points, cleaned up at launch; inside the open folder pictures shown and kept in memory only, tags, grouping and view mode remembered across a lock, quick actions, permissions, Duplicate, deletion to the folder's own Trash with Undo and Restore, a drop and a paste on its row, a favorite and a recent folder kept and the favorite opened while locked, a saved tab reopened in the folder above, and the tree with its one row, opened from it and left alone by a cancelled password; the lock button of the status bar shown only in or inside the open folder and locking it, the Touch ID box only on a Mac with fingerprints, the folder opened by the fingerprint alone, its key removed by unchecking the box and by a password reset, the idle lock set in Options, started again by a click and firing on time, the Trash window not keeping the folder in use, a file open in another process said with Lock Anyway (kept open on Cancel, locked when accepted) and forced without a question when the screen locks; a forgotten master: a new one made, one folder bound with its password and opened by the new master, another skipped and still opening with its own, the old master remembered binding it and then deleted, a new master with no folders asking nothing else, and I Forgot reached from the master settings")
                     NSApp.terminate(nil)
                     return
                 }
@@ -1291,7 +1318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 if arguments.contains("--s3-folder-smoke") {
                     try await testS3FolderMenu(controller)
-                    print("SMOKE PASS: New Folder in S3 root and subfolder, cloud overview, and on this Mac without a dialog: default names, selection, Escape cancels and Enter renames in the list")
+                    print("SMOKE PASS: New Folder in S3 root and subfolder, cloud overview, and on this Mac without a dialog: default names, selection, Escape cancels and Enter renames in the list; New › Text file, PNG and JPEG images and Markdown file only on this Mac, made at once with the name open without the extension, kept by Escape, numbered when taken, renamed by Enter")
                     NSApp.terminate(nil)
                     return
                 }
@@ -2541,6 +2568,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let board = NSPasteboard(name: .init("MyExplorer.S3DragSmoke.\(UUID())"))
         defer { board.releaseGlobally() }
         guard board.writeObjects([writer]) else { throw SmokeFailure.failed("Missing S3 pasteboard payload") }
+        // Dragged to another app (the Finder): the row is also a file promise, and the file is
+        // written whole where the other app says, under the name it chose.
+        guard let promise = writer as? RemoteFilePromise, promise.fileType == UTType.quickTimeMovie.identifier,
+              RemoteDragPromises.shared.filePromiseProvider(promise, fileNameForType: promise.fileType) == "clip.mov",
+              board.pasteboardItems?.first?.types.contains(where: { $0.rawValue.contains("promise") || $0.rawValue.contains("Promise") }) == true,
+              FileClipboard.readURLs(from: board) == [file] else {
+            throw SmokeFailure.failed("S3 row is not a file promise that keeps its reference: \(board.pasteboardItems?.first?.types ?? [])")
+        }
+        let dropped = FileManager.default.temporaryDirectory.appendingPathComponent("MyExplorer-PromiseSmoke-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dropped, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dropped) }
+        let answered = PromiseSmokeAnswer()
+        RemoteDragPromises.shared.filePromiseProvider(promise, writePromiseTo: dropped.appendingPathComponent("clip 2.mov")) { answered.set($0) }
+        try await waitForCondition("promised S3 file written") { answered.done && !FileCommands.shared.isBusy }
+        guard answered.error == nil, try FileManager.default.contentsOfDirectory(atPath: dropped.path) == ["clip 2.mov"],
+              try Data(contentsOf: dropped.appendingPathComponent("clip 2.mov")) == Data("example".utf8) else {
+            throw SmokeFailure.failed("Promised S3 file missing or wrong: \(String(describing: answered.error))")
+        }
         let info = SmokeDraggingInfo(pasteboard: board, window: browser.window, source: browser.table)
         let external = SmokeDraggingInfo(pasteboard: board, window: browser.window)
         guard browser.tableView(browser.table, validateDrop: external, proposedRow: target, proposedDropOperation: .on).isEmpty else {
@@ -2709,8 +2754,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             browser.rebuildContextMenu(menu, entries: [])
             guard let item = menu.item(withTitle: L10n.text("command.new_folder")), let action = item.action,
                   browser.validateMenuItem(item) == enabled else { throw SmokeFailure.failed("Incorrect New Folder availability") }
+            // New › Text file, PNG image...: only in a folder of this Mac.
+            let newFiles = menu.items.first { $0.identifier?.rawValue == "explorer.context.new" }
+            guard (newFiles != nil) == url.isFileURL,
+                  newFiles?.submenu?.items.allSatisfy({ browser.validateMenuItem($0) }) ?? true,
+                  newFiles?.submenu?.items.count ?? NewFileTemplate.allCases.count == NewFileTemplate.allCases.count else {
+                throw SmokeFailure.failed("Incorrect New file submenu for \(url)")
+            }
             if enabled && url.isFileURL {
                 try await testLocalNewFolder(in: url, browser: browser, action: action, item: item)
+                try await testLocalNewFiles(in: url, browser: browser, submenu: newFiles!.submenu!)
             } else if enabled {
                 NSApp.sendAction(action, to: item.target, from: item)
                 try await waitForCondition("folder name prompt") { window.attachedSheet != nil }
@@ -2778,6 +2831,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             fm.fileExists(atPath: renamed.path) && !fm.fileExists(atPath: directory.appendingPathComponent(second).path) && !FileCommands.shared.isBusy
         }
         try fm.removeItem(at: renamed)
+        try await waitForListing(browser)
+    }
+
+    /// New › Text file, PNG image, JPEG image, Markdown file, as New Folder: made at once with the
+    /// first free default name, selected, and the name without the extension open for editing.
+    /// Escape keeps the file (as in Windows); a second one is numbered; Enter renames.
+    private func testLocalNewFiles(in directory: URL, browser: ExplorerWindowController, submenu: NSMenu) async throws {
+        guard let window = browser.window else { throw SmokeFailure.failed("Missing browser") }
+        let fm = FileManager.default
+        func editor() -> NSTextView? { window.firstResponder as? NSTextView }
+        func create(_ template: NewFileTemplate, expect name: String) async throws {
+            guard let item = submenu.items.first(where: { $0.identifier?.rawValue == "explorer.new." + template.rawValue }),
+                  let action = item.action else { throw SmokeFailure.failed("Missing New \(template.rawValue)") }
+            window.makeFirstResponder(browser.fileListView)
+            NSApp.sendAction(action, to: item.target, from: item)
+            let stem = (name as NSString).deletingPathExtension
+            try await waitForCondition("new file \(name) selected and named in the list") {
+                guard window.attachedSheet == nil, !FileCommands.shared.isBusy, !browser.session.isLoading,
+                      fm.fileExists(atPath: directory.appendingPathComponent(name).path),
+                      browser.table.numberOfSelectedRows == 1, browser.entry(atRow: browser.table.selectedRow)?.name == name,
+                      let field = editor() else { return false }
+                return field.string == name && field.selectedRange() == NSRange(location: 0, length: (stem as NSString).length)
+            }
+        }
+        window.makeKeyAndOrderFront(nil)
+        var made: [URL] = []
+        for template in NewFileTemplate.allCases {
+            let name = L10n.text(template.localizationKey + ".name") + "." + template.pathExtension
+            try await create(template, expect: name)
+            try sendKey("\u{1b}", code: 53, flags: [], to: browser)
+            guard editor() == nil else { throw SmokeFailure.failed("Escape left the new file's name open") }
+            let url = directory.appendingPathComponent(name)
+            made.append(url)
+            try await Task.sleep(for: .milliseconds(300))
+            guard fm.fileExists(atPath: url.path) else { throw SmokeFailure.failed("Escape removed the new file \(name)") }
+            if template == .png || template == .jpeg {
+                guard let image = NSImage(contentsOf: url), image.isValid else { throw SmokeFailure.failed("\(name) is not an image") }
+            } else if (try? Data(contentsOf: url))?.isEmpty != true { throw SmokeFailure.failed("\(name) is not empty") }
+        }
+        // The name is taken: the next text file is numbered, and Enter renames it, extension kept.
+        let base = L10n.text(NewFileTemplate.text.localizationKey + ".name")
+        try await create(.text, expect: "\(base) (2).txt")
+        guard let field = editor() else { throw SmokeFailure.failed("Missing new file editor") }
+        field.insertText("NewFileSmoke", replacementRange: field.selectedRange())
+        try sendKey("\r", code: 36, flags: [], to: browser)
+        let renamed = directory.appendingPathComponent("NewFileSmoke.txt")
+        try await waitForCondition("new file renamed in the list") { fm.fileExists(atPath: renamed.path) && !FileCommands.shared.isBusy }
+        for url in made + [renamed] { try fm.removeItem(at: url) }
         try await waitForListing(browser)
     }
 
@@ -3667,16 +3768,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let properties = tableMenu.item(withTitle: L10n.text("command.properties")),
               let selector = properties.action else { throw SmokeFailure.failed("Missing file properties command") }
         NSApp.sendAction(selector, to: properties.target, from: properties)
-        guard let sheet = window.attachedSheet, let content = sheet.contentView else {
+        // Properties is a window of its own, not a sheet over the list.
+        guard let fileProperties = FileCommands.shared.propertiesWindow, fileProperties.window?.isVisible == true,
+              window.attachedSheet == nil else {
             throw SmokeFailure.failed("File properties window did not open")
         }
-        func propertiesText(_ view: NSView) -> String? {
-            if let text = view as? NSTextView, text.string.contains(file.url.path) { return text.string }
-            return view.subviews.lazy.compactMap { propertiesText($0) }.first
-        }
-        guard let details = propertiesText(content), details.contains(L10n.text("column.modified")),
+        let details = fileProperties.details.string
+        guard details.contains(file.url.path), details.contains(L10n.text("column.modified")),
               details.contains(L10n.text("column.size")) else { throw SmokeFailure.failed("Incomplete file properties") }
-        window.endSheet(sheet)
+        fileProperties.finish(PropertiesWindow.cancel)
+        try await waitForCondition("file properties closed") { FileCommands.shared.propertiesWindow == nil }
         // A folder's size is added up while the window is open, and Escape closes the window.
         guard let folder = browser.session.entries.first(where: { $0.name == "Nested" }) else {
             throw SmokeFailure.failed("Missing folder properties fixture")
@@ -3690,25 +3791,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let folderProperties = tableMenu.item(withTitle: L10n.text("command.properties")),
               let folderSelector = folderProperties.action else { throw SmokeFailure.failed("Missing folder properties command") }
         NSApp.sendAction(folderSelector, to: folderProperties.target, from: folderProperties)
-        guard let folderSheet = window.attachedSheet, let folderContent = folderSheet.contentView else {
+        guard let folderWindow = FileCommands.shared.propertiesWindow, let folderPanel = folderWindow.window, folderPanel.isVisible else {
             throw SmokeFailure.failed("Folder properties window did not open")
         }
-        func folderText(_ view: NSView) -> String? {
-            if let text = view as? NSTextView, text.string.contains(folder.url.path) { return text.string }
-            return view.subviews.lazy.compactMap { folderText($0) }.first
-        }
         try await waitForCondition("Folder size in properties") {
-            guard let shown = folderText(folderContent) else { return false }
+            let shown = folderWindow.details.string
+            guard shown.contains(folder.url.path) else { return false }
             return shown.contains(L10n.text("column.size") + "\n" + L10n.current.bytes(folderBytes))
                 && shown.contains(L10n.text("properties.contents") + "\n" + folderContents)
         }
         guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                            windowNumber: folderSheet.windowNumber, context: nil, characters: "\u{1b}",
+                                            windowNumber: folderPanel.windowNumber, context: nil, characters: "\u{1b}",
                                             charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else {
             throw SmokeFailure.failed("Escape event")
         }
+        folderPanel.makeKeyAndOrderFront(nil)
         NSApp.postEvent(escape, atStart: false)
-        try await waitForCondition("Escape closes properties") { window.attachedSheet == nil }
+        try await waitForCondition("Escape closes properties") { FileCommands.shared.propertiesWindow == nil && !folderPanel.isVisible }
         let expected: [(String, GitStatusKind, Bool)] = [("clean.txt", .clean, false), ("modified.txt", .modified, false),
             ("staged.txt", .modified, false), ("new file.txt", .untracked, false), ("ignored.log", .ignored, false),
             ("conflict.txt", .conflicted, false), ("Nested", .modified, true), ("cache", .ignored, true), ("renamed 日本語.txt", .renamed, false)]
@@ -4328,7 +4427,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func testProtectFolderSetup(root: URL, browser: ExplorerWindowController) async throws {
-        let service = SecureFolderService(directory: root.appendingPathComponent("VaultSettings"))
+        // Stands for the Keychain and the fingerprint; off until the Touch ID part of the test.
+        let keys = SecureFolderKeyStoreFake()
+        keys.isAvailable = false
+        let service = SecureFolderService(directory: root.appendingPathComponent("VaultSettings"), keys: keys)
         let commands = SecureFolderCommands(service: service)
         let previous = browser.secureFolders
         browser.secureFolders = commands
@@ -4424,34 +4526,827 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: false)
         try await selectProtect([("vault.protect", ["", "", ""], true)], target: otherFolder)
         let vault = root.appendingPathComponent("Selected folder.myexplorervault")
-        let mount = try await service.unlock(vault, password: "master")
         do {
-            let recovered = try Data(contentsOf: mount.appendingPathComponent("note"))
-            guard recovered == contents else { throw SmokeFailure.failed("Protected folder contents") }
-            let alias = root.appendingPathComponent("Link to unlocked folder")
-            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: mount)
-            let linkedTab = browser.addTab(at: alias)
-            try await waitForListing(browser)
-            guard linkedTab.session.entries.contains(where: { $0.name == "note" }) else {
-                throw SmokeFailure.failed("Missing secure file in linked tab")
-            }
-            linkedTab.filterQuery = "note"
-            showOCR(root.appendingPathComponent("Example.pdf"))
-            secureFolders.onConceal?([mount])
-            guard !browser.workspace.tabs.contains(where: { $0.id == linkedTab.id }),
-                  ocrViewer?.window?.isVisible == true else {
-                throw SmokeFailure.failed("Lock retained linked tab or closed unrelated OCR")
-            }
-            showOCR(alias.appendingPathComponent("note"))
-            secureFolders.onConceal?([mount])
-            guard ocrViewer?.window?.isVisible == false else {
-                throw SmokeFailure.failed("Lock retained OCR from a linked path")
-            }
-            try await testLockDuringVaultAlert(commands: commands, mount: mount, ordinaryFolder: root)
+            try await testFolderOpenedInPlace(root: root, browser: browser, commands: commands, service: service, keys: keys,
+                                              vault: vault, contents: contents)
         } catch {
-            try await service.lockAll()
+            try? await service.lockAll()
             throw error
         }
+    }
+
+    /// The protected folder as a folder: opened where it always was, one row, same tab.
+    private func testFolderOpenedInPlace(root: URL, browser: ExplorerWindowController, commands: SecureFolderCommands,
+                                         service: SecureFolderService, keys: SecureFolderKeyStoreFake, vault: URL, contents: Data) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("Selected folder", isDirectory: true)
+        // The test's own commands report to the windows as the app's do.
+        commands.onChange = secureFolders.onChange
+        commands.onConceal = secureFolders.onConceal
+        commands.onRename = secureFolders.onRename
+        commands.onUnlock = { [weak browser] url in browser?.navigate(.visit(url)) }
+        let presence = FolderPresence.shared.isInsideLockedFolder
+        FolderPresence.shared.isInsideLockedFolder = { [weak commands] in commands?.lockedPlace($0) != nil }
+        defer { FolderPresence.shared.isInsideLockedFolder = presence }
+        func same(_ a: URL, _ b: URL) -> Bool { a.explorerIdentity == b.explorerIdentity }
+        func here() -> URL { browser.session.history.current.url }
+        func row(_ name: String) -> FileEntry? { browser.session.entries.first { $0.url.lastPathComponent == name } }
+        func show(_ url: URL) async throws {
+            browser.navigate(.visit(url))
+            try await waitForCondition("list at \(url.lastPathComponent)") { same(here(), url) && !browser.session.isLoading }
+        }
+        var asked: [String] = []
+        func answer(_ password: String) {
+            asked = []
+            commands.messagesForSmoke = []
+            commands.answerForSmoke = { title, fields, _ in asked.append(title); return (0, fields.map { _ in password }) }
+        }
+
+        // Locked: one row, the package under the folder's name, with nothing to navigate into.
+        guard let tab = browser.workspace.activeID else { throw SmokeFailure.failed("No tab") }
+        let tabs = browser.workspace.tabs.count
+        try await show(root)
+        guard let locked = row(vault.lastPathComponent), locked.isLockedSecureFolder, !locked.canNavigate,
+              locked.displayName(showExtensions: true) == "Selected folder", row("Selected folder") == nil else {
+            throw SmokeFailure.failed("A locked protected folder is not one row under its own name")
+        }
+
+        // Another item with the folder's name: nothing is mounted over it, and it is said.
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("mine.txt"))
+        answer("folder")
+        browser.enterSecureFolder(vault)
+        try await waitForCondition("refusal over an existing name", timeout: .seconds(60)) { asked.last == "vault.error" }
+        guard asked == ["vault.unlock", "vault.error"], commands.messagesForSmoke.last == L10n.format("vault.name_taken", "Selected folder"),
+              try Data(contentsOf: folder.appendingPathComponent("mine.txt")) == Data("mine".utf8), same(here(), root),
+              SecureFolderMounts.shared.mountPoint(ofVault: vault) == nil else {
+            throw SmokeFailure.failed("Opening over an existing folder: \(asked) \(commands.messagesForSmoke)")
+        }
+        try fm.removeItem(at: folder)
+
+        // Opened from the password sheet of the window: mounted in its own place, same tab.
+        commands.answerForSmoke = nil
+        browser.enterSecureFolder(vault)
+        try await waitForCondition("password sheet") { browser.window?.attachedSheet != nil }
+        guard let sheet = browser.window?.attachedSheet?.contentView,
+              let field = descendants(of: sheet).compactMap({ $0 as? NSSecureTextField }).first,
+              let confirm = descendants(of: sheet).compactMap({ $0 as? NSButton }).first(where: { $0.title == L10n.text("dialog.confirm") }) else {
+            throw SmokeFailure.failed("The password of a protected folder is not asked on a sheet of the window")
+        }
+        field.stringValue = "folder"
+        confirm.performClick(nil)
+        try await waitForCondition("folder opened in the same tab", timeout: .seconds(60)) {
+            same(here(), folder) && !browser.session.isLoading && row("note") != nil
+        }
+        guard browser.workspace.activeID == tab, browser.workspace.tabs.count == tabs,
+              try Data(contentsOf: folder.appendingPathComponent("note")) == contents,
+              !fm.fileExists(atPath: folder.appendingPathComponent("Files").path),
+              SecureFolderService.isInsideOpenFolder(folder.appendingPathComponent("note")) else {
+            throw SmokeFailure.failed("The folder did not open in its own place, in the tab it was asked from")
+        }
+
+        // Open: one row, the folder itself; its package is not listed beside it.
+        browser.navigate(.up)
+        try await waitForCondition("folder above") { same(here(), root) && !browser.session.isLoading }
+        guard let open = row("Selected folder"), open.isOpenSecureFolder, open.canNavigate, row(vault.lastPathComponent) == nil else {
+            throw SmokeFailure.failed("An open protected folder is not one row: \(browser.session.entries.map(\.name))")
+        }
+        try await saveVaultPreview(browser, "open")
+        let menu = NSMenu()
+        browser.rebuildContextMenu(menu, entries: [open])
+        guard menu.item(withTitle: L10n.text("vault.lock_one")) != nil, menu.item(withTitle: L10n.text("vault.unlock")) == nil,
+              menu.item(withTitle: L10n.text("vault.protect")) == nil else {
+            throw SmokeFailure.failed("Commands of an open protected folder")
+        }
+
+        // Entered again, by its row, by its package's address or by an address inside: nothing is asked.
+        answer("wrong")
+        browser.enterSecureFolder(vault)
+        try await waitForCondition("entered again") { same(here(), folder) && !browser.session.isLoading }
+        try await show(root)
+        browser.navigate(.visit(vault))
+        try await waitForCondition("package address") { same(here(), folder) && !browser.session.isLoading }
+        guard asked.isEmpty, browser.workspace.tabs.count == tabs else { throw SmokeFailure.failed("Asked again while open: \(asked)") }
+
+        // Whole, it is not copied, cut or deleted while open; the message says to lock it first.
+        let files = FileCommands.shared
+        files.claim(browser)
+        files.errorsForSmoke = []
+        files.trash([open])
+        files.copy([open], cut: true)
+        files.copy([open], cut: false)
+        files.trash([FileEntry(url: root, name: root.lastPathComponent, isDirectory: true)])
+        let refusals = files.errorsForSmoke ?? []
+        files.errorsForSmoke = nil
+        guard refusals == Array(repeating: L10n.format("vault.lock_first", "Selected folder"), count: 4),
+              try Data(contentsOf: folder.appendingPathComponent("note")) == contents else {
+            throw SmokeFailure.failed("An open protected folder was not refused whole: \(refusals)")
+        }
+
+        // Renamed while open: the folder and its package together, and the tab inside follows.
+        let renamed = root.appendingPathComponent("Renamed folder", isDirectory: true)
+        let renamedVault = root.appendingPathComponent("Renamed folder.myexplorervault", isDirectory: true)
+        guard same(here(), folder) else { throw SmokeFailure.failed("Not inside the folder before renaming it") }
+        files.rename(open, to: "Renamed folder")
+        try await waitForCondition("renamed while open", timeout: .seconds(30)) {
+            same(here(), renamed) && !browser.session.isLoading && row("note") != nil
+        }
+        guard fm.fileExists(atPath: renamedVault.path), !fm.fileExists(atPath: vault.path), !fm.fileExists(atPath: folder.path),
+              try Data(contentsOf: renamed.appendingPathComponent("note")) == contents,
+              !browser.session.history.back.contains(where: { same($0.url, folder) }),
+              SecureFolderMounts.shared.mountPoint(ofVault: renamedVault) != nil else {
+            throw SmokeFailure.failed("Rename of an open protected folder")
+        }
+        let picture = try await testOpenFolderAsAnyFolder(root: root, browser: browser, commands: commands, folder: renamed, vault: renamedVault)
+
+        // A second tab inside by another path (a link), and a viewer on a file of the folder.
+        let alias = root.appendingPathComponent("Link to unlocked folder")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: renamed)
+        let linkedTab = browser.addTab(at: alias)
+        try await waitForListing(browser)
+        guard linkedTab.session.entries.contains(where: { $0.name == "note" }) else {
+            throw SmokeFailure.failed("Missing secure file in linked tab")
+        }
+        linkedTab.filterQuery = "note"
+        showOCR(root.appendingPathComponent("Example.pdf"))
+        commands.onConceal?([renamed])
+        guard browser.workspace.tabs.contains(where: { $0.id == linkedTab.id }), same(linkedTab.session.history.current.url, root),
+              ocrViewer?.window?.isVisible == true else {
+            throw SmokeFailure.failed("Lock kept a linked tab inside, or closed unrelated OCR")
+        }
+        showOCR(alias.appendingPathComponent("note"))
+        commands.onConceal?([renamed])
+        guard ocrViewer?.window?.isVisible == false else {
+            throw SmokeFailure.failed("Lock retained OCR from a linked path")
+        }
+        browser.closeTab(id: linkedTab.id)
+        try fm.removeItem(at: alias)
+
+        // Locked from inside: the tab goes to the folder above, with the folder selected there,
+        // and Back does not lead inside.
+        guard let first = browser.workspace.tabs.first(where: { $0.id == tab }) else { throw SmokeFailure.failed("The tab was closed") }
+        browser.selectTab(id: tab)
+        try await show(renamed)
+        commands.lock(renamedVault)
+        try await waitForCondition("locked, tab in the folder above", timeout: .seconds(60)) {
+            !fm.fileExists(atPath: renamed.path) && same(here(), root) && !browser.session.isLoading
+                && browser.selectedListEntries.map(\.url.lastPathComponent) == [renamedVault.lastPathComponent]
+        }
+        guard browser.workspace.activeID == tab, browser.workspace.tabs.contains(where: { $0.id == first.id }),
+              !first.session.history.back.contains(where: { same($0.url, renamed) || same($0.url, folder) }),
+              first.session.history.forward.isEmpty, row("Renamed folder") == nil,
+              row(renamedVault.lastPathComponent)?.isLockedSecureFolder == true,
+              !SecureFolderService.isInsideOpenFolder(renamed) else {
+            throw SmokeFailure.failed("Locking did not leave one locked row with the tab in the folder above")
+        }
+        try await saveVaultPreview(browser, "locked")
+        try await testLockedFolderKeepsItsPlaces(root: root, browser: browser, commands: commands, folder: renamed, vault: renamedVault,
+                                                 picture: picture)
+
+        try await testComfortOfProtectedFolders(root: root, browser: browser, commands: commands, keys: keys, folder: renamed, vault: renamedVault)
+
+        // An image of the versions before, with the content under "Files": moved to the root on
+        // opening, the person's own "Files" inside kept.
+        let direct = try await service.unlock(renamedVault, password: "folder")
+        let legacy = direct.appendingPathComponent("Files", isDirectory: true)
+        try fm.createDirectory(at: legacy, withIntermediateDirectories: false)
+        try fm.moveItem(at: direct.appendingPathComponent("note"), to: legacy.appendingPathComponent("note"))
+        try fm.createDirectory(at: legacy.appendingPathComponent("Files"), withIntermediateDirectories: false)
+        try Data("inner".utf8).write(to: legacy.appendingPathComponent("Files/inner.txt"))
+        try await service.lock(renamedVault)
+        let slot = renamedVault.appendingPathComponent("credentials.json")
+        guard var credentials = try JSONSerialization.jsonObject(with: Data(contentsOf: slot)) as? [String: Any],
+              credentials.removeValue(forKey: "contentAtRoot") != nil else { throw SmokeFailure.failed("Credentials without the layout note") }
+        try JSONSerialization.data(withJSONObject: credentials).write(to: slot, options: .atomic)
+        answer("folder")
+        // By an address inside the locked folder: the password is asked and the visit goes on.
+        try await waitForCondition("known folders") { commands.lockedPlace(renamed.appendingPathComponent("Files")) != nil }
+        browser.navigate(.visit(renamed.appendingPathComponent("Files", isDirectory: true)))
+        try await waitForCondition("older image opened through an address inside", timeout: .seconds(60)) {
+            same(here(), renamed.appendingPathComponent("Files")) && !browser.session.isLoading && row("inner.txt") != nil
+        }
+        guard asked == ["vault.unlock"], try Data(contentsOf: renamed.appendingPathComponent("note")) == contents,
+              try Data(contentsOf: renamed.appendingPathComponent("Files/inner.txt")) == Data("inner".utf8),
+              try fm.contentsOfDirectory(atPath: renamed.path).filter({ $0.hasPrefix(".myexplorer") }).isEmpty,
+              (try JSONSerialization.jsonObject(with: Data(contentsOf: slot)) as? [String: Any])?["contentAtRoot"] as? Bool == true else {
+            throw SmokeFailure.failed("Content of an older image did not move to the root: \(asked)")
+        }
+
+        // Locking while an alert is up, and while the password sheet of another folder is.
+        commands.answerForSmoke = nil
+        try await testLockDuringVaultAlert(commands: commands, mount: renamed, ordinaryFolder: root)
+        try await waitForCondition("tab left the locked folder") { same(here(), root) && !browser.session.isLoading }
+        try await waitForCondition("lock after the alert finished", timeout: .seconds(60)) { commands.validateMenuItem(NSMenuItem(title: "", action: #selector(SecureFolderCommands.configureMaster(_:)), keyEquivalent: "")) }
+        try await waitForCondition("Lock All left one locked row") {
+            !fm.fileExists(atPath: renamed.path) && row(renamedVault.lastPathComponent)?.isLockedSecureFolder == true && row("Renamed folder") == nil
+        }
+        browser.enterSecureFolder(renamedVault)
+        try await waitForCondition("password sheet again") { browser.window?.attachedSheet != nil }
+        commands.lockAll()
+        try await waitForCondition("password sheet taken down by a lock") { browser.window?.attachedSheet == nil }
+        try await waitForCondition("lock finished") { commands.validateMenuItem(NSMenuItem(title: "", action: #selector(SecureFolderCommands.configureMaster(_:)), keyEquivalent: "")) }
+        guard !fm.fileExists(atPath: renamed.path) else { throw SmokeFailure.failed("A cancelled password sheet opened the folder") }
+
+        // An interrupted run: what it left mounted is unmounted at launch, and the mount points it
+        // noted are removed when empty, kept when not.
+        let settings = root.appendingPathComponent("VaultSettings")
+        var interrupted: SecureFolderService? = SecureFolderService(directory: settings)
+        _ = try await interrupted?.unlock(renamedVault, password: "folder")
+        guard try Data(contentsOf: renamed.appendingPathComponent("note")) == contents else { throw SmokeFailure.failed("Second run did not open the folder") }
+        interrupted = nil
+        let records = settings.appendingPathComponent("MountPoints")
+        let empty = root.appendingPathComponent("Left empty", isDirectory: true), kept = root.appendingPathComponent("Left with content", isDirectory: true)
+        for place in [empty, kept] {
+            try fm.createDirectory(at: place, withIntermediateDirectories: false)
+            let note = ["vault": place.path + ".myexplorervault", "mountPoint": place.path]
+            try JSONSerialization.data(withJSONObject: note).write(to: records.appendingPathComponent(UUID().uuidString + ".json"))
+        }
+        try Data("mine".utf8).write(to: kept.appendingPathComponent("mine.txt"))
+        let relaunched = SecureFolderCommands(service: SecureFolderService(directory: settings))
+        relaunched.answerForSmoke = { _, _, _ in (0, []) }
+        relaunched.observeSession()
+        try await waitForCondition("cleanup at launch", timeout: .seconds(60)) {
+            !fm.fileExists(atPath: renamed.path) && !fm.fileExists(atPath: empty.path)
+                && ((try? fm.contentsOfDirectory(atPath: records.path))?.isEmpty ?? false)
+        }
+        guard try Data(contentsOf: kept.appendingPathComponent("mine.txt")) == Data("mine".utf8), fm.fileExists(atPath: renamedVault.path),
+              !SecureFolderService.isInsideOpenFolder(renamed) else {
+            throw SmokeFailure.failed("Cleanup at launch touched what was not an empty mount point")
+        }
+        try fm.removeItem(at: kept)
+    }
+
+    /// Phase 3 of docs/PROTECTED-FOLDERS.md, on a locked folder and leaving it locked: the lock
+    /// button of the status bar, Touch ID (with a key store of the test's own: no Keychain, no
+    /// system prompt), the idle lock on a clock of the test's own, and a folder in use by another
+    /// process.
+    private func testComfortOfProtectedFolders(root: URL, browser: ExplorerWindowController, commands: SecureFolderCommands,
+                                               keys: SecureFolderKeyStoreFake, folder: URL, vault: URL) async throws {
+        let fm = FileManager.default
+        let name = folder.lastPathComponent
+        func same(_ a: URL, _ b: URL) -> Bool { a.explorerIdentity == b.explorerIdentity }
+        func here() -> URL { browser.session.history.current.url }
+        func row(_ name: String) -> FileEntry? { browser.session.entries.first { $0.url.lastPathComponent == name } }
+        func show(_ url: URL) async throws {
+            browser.navigate(.visit(url))
+            try await waitForCondition("list at \(url.lastPathComponent)") { same(here(), url) && !browser.session.isLoading }
+        }
+        func quiet() -> Bool {
+            commands.validateMenuItem(NSMenuItem(title: "", action: #selector(SecureFolderCommands.configureMaster(_:)), keyEquivalent: ""))
+        }
+        func isOpen() -> Bool { SecureFolderMounts.shared.mountPoint(ofVault: vault) != nil }
+        var asked: [String] = [], fields: [[String]] = [], buttons: [[String]] = []
+        // What the Touch ID box is answered with ("on", "off", or left as it is), and whether a
+        // folder in use is locked all the same.
+        var box = "keep", force = false
+        func answering() {
+            asked = []; fields = []; buttons = []
+            commands.messagesForSmoke = []
+            commands.answerForSmoke = { title, asks, choices in
+                asked.append(title); fields.append(asks); buttons.append(choices)
+                switch title {
+                case "vault.unlock": return (0, ["folder", box])
+                case "vault.reset": return (0, ["master", "folder", "folder"])
+                case "vault.in_use.title": return (force ? 0 : 1, [])
+                default: return (0, [])
+                }
+            }
+        }
+        func enter() async throws {
+            try await show(root)
+            browser.enterSecureFolder(vault)
+            try await waitForCondition("protected folder entered", timeout: .seconds(60)) {
+                same(here(), folder) && !browser.session.isLoading && quiet()
+            }
+        }
+        func locked(_ what: String) async throws {
+            try await waitForCondition(what, timeout: .seconds(60)) {
+                !fm.fileExists(atPath: folder.path) && !isOpen() && quiet() && same(here(), root) && !browser.session.isLoading
+            }
+        }
+        func lock() async throws {
+            commands.lock(vault)
+            try await locked("protected folder locked")
+        }
+        let button = browser.vaultLock
+
+        // No fingerprint on this Mac: the password prompt has no box. The status bar offers to
+        // lock while the list shows the folder or a folder inside it, and only then.
+        keys.isAvailable = false
+        answering()
+        try await show(root)
+        guard button.isHidden, button.accessibilityIdentifier() == "explorer.vault.lock" else {
+            throw SmokeFailure.failed("The lock button shows outside a protected folder")
+        }
+        try await enter()
+        guard fields == [["vault.either"]], !button.isHidden, button.superview != nil,
+              button.accessibilityLabel() == L10n.format("vault.lock_status", name) else {
+            throw SmokeFailure.failed("Lock button of the status bar inside an open protected folder: \(fields) \(button.isHidden)")
+        }
+        let inner = folder.appendingPathComponent("Status bar", isDirectory: true)
+        try fm.createDirectory(at: inner, withIntermediateDirectories: false)
+        try await show(inner)
+        guard !button.isHidden else { throw SmokeFailure.failed("The lock button hides in a folder inside the protected one") }
+        try await show(root)
+        guard button.isHidden else { throw SmokeFailure.failed("The lock button stays above the protected folder") }
+        try await show(inner)
+        button.performClick(nil)
+        try await locked("locked from the status bar")
+        guard button.isHidden, row(vault.lastPathComponent)?.isLockedSecureFolder == true else {
+            throw SmokeFailure.failed("The status bar did not lock the folder shown")
+        }
+
+        // With fingerprints (the fake's), the sheet has the box, unchecked. Checked and the
+        // password accepted, the folder's key is kept, and no fingerprint was asked for yet.
+        keys.isAvailable = true
+        commands.answerForSmoke = nil
+        try await show(root)
+        browser.enterSecureFolder(vault)
+        try await waitForCondition("password sheet with the Touch ID box") { browser.window?.attachedSheet != nil }
+        guard let sheet = browser.window?.attachedSheet?.contentView,
+              let field = descendants(of: sheet).compactMap({ $0 as? NSSecureTextField }).first,
+              let confirm = descendants(of: sheet).compactMap({ $0 as? NSButton }).first(where: { $0.title == L10n.text("dialog.confirm") }),
+              let touch = descendants(of: sheet).compactMap({ $0 as? NSButton }).first(where: { $0.accessibilityIdentifier() == "vault.touchID" }),
+              touch.title == L10n.text("vault.touch_id"), touch.state == .off, !touch.isHiddenOrHasHiddenAncestor else {
+            throw SmokeFailure.failed("The password sheet has no unchecked Touch ID box on a Mac with fingerprints")
+        }
+        touch.performClick(nil)
+        field.stringValue = "folder"
+        confirm.performClick(nil)
+        try await waitForCondition("opened with the box checked", timeout: .seconds(60)) { same(here(), folder) && !browser.session.isLoading && quiet() }
+        guard keys.keys.count == 1, keys.keys.values.first?.count == 32, keys.asked.isEmpty else {
+            throw SmokeFailure.failed("Checking the box did not keep one key: \(keys.keys.count) \(keys.asked)")
+        }
+        answering()
+        try await lock()
+
+        // Next time the fingerprint opens it, and no password is asked.
+        keys.finger = .accepted
+        answering()
+        try await enter()
+        guard asked.isEmpty, keys.asked == [L10n.format("vault.touch_id.reason", name)],
+              fm.fileExists(atPath: folder.appendingPathComponent("note").path) else {
+            throw SmokeFailure.failed("The fingerprint did not open the folder by itself: \(asked) \(keys.asked)")
+        }
+        try await lock()
+
+        // The fingerprint cancelled: the password prompt, with the box; unchecked, the key goes.
+        keys.finger = .cancelled
+        keys.asked = []
+        box = "off"
+        answering()
+        try await enter()
+        guard asked == ["vault.unlock"], fields == [["vault.either", "vault.touch_id"]], keys.asked.count == 1, keys.keys.isEmpty else {
+            throw SmokeFailure.failed("A cancelled fingerprint, then the box unchecked: \(asked) \(fields) \(keys.keys.count)")
+        }
+        try await lock()
+
+        // Kept again, the key goes when the folder's password is reset.
+        box = "on"
+        answering()
+        try await enter()
+        guard keys.keys.count == 1 else { throw SmokeFailure.failed("The box did not keep the key again") }
+        try await lock()
+        answering()
+        commands.reset(vault)
+        try await waitForCondition("password reset", timeout: .seconds(60)) { asked.contains("vault.reset") && quiet() }
+        guard asked == ["vault.reset"], keys.keys.isEmpty else {
+            throw SmokeFailure.failed("Resetting the password kept the key for the fingerprint: \(asked) \(commands.messagesForSmoke)")
+        }
+        keys.isAvailable = false
+        keys.finger = .accepted
+        box = "keep"
+
+        // Options › General: never by default, and the choice is kept.
+        showOptions(nil)
+        guard let options = optionsSettings, options.idleLock.numberOfItems == SecureFolderIdleLock.choices.count,
+              options.idleLock.indexOfSelectedItem == 0, options.idleLock.titleOfSelectedItem == L10n.text("options.idle_lock.never"),
+              !options.idleLock.isHiddenOrHasHiddenAncestor, ExplorerStyle.browserPreferences.idleLockMinutes == 0 else {
+            throw SmokeFailure.failed("Options has no idle lock set to never")
+        }
+        options.idleLock.selectItem(at: 2)
+        _ = options.idleLock.sendAction(options.idleLock.action, to: options.idleLock.target)
+        guard ExplorerStyle.browserPreferences.idleLockMinutes == 15 else { throw SmokeFailure.failed("The idle lock chosen in Options was not kept") }
+        options.close()
+        ExplorerStyle.browserPreferences.idleLockMinutes = 0
+        defer { ExplorerStyle.browserPreferences.idleLockMinutes = 0 }
+
+        // Idle lock, on the test's clock: never by default; with five minutes chosen, a click in
+        // the app starts the count again, and five minutes with none lock the folder.
+        var now: TimeInterval = 10_000
+        let clock = commands.clock
+        commands.clock = { now }
+        defer { commands.clock = clock }
+        commands.observeActivity()
+        answering()
+        try await enter()
+        now += 100_000
+        commands.checkIdle()
+        guard isOpen(), quiet() else { throw SmokeFailure.failed("Idle lock fired while set to never") }
+        ExplorerStyle.browserPreferences.idleLockMinutes = 5
+        commands.noteActivity()
+        now += 299
+        commands.checkIdle()
+        guard isOpen(), quiet() else { throw SmokeFailure.failed("Idle lock fired before its time") }
+        guard let window = browser.window else { throw SmokeFailure.failed("No window") }
+        for type in [NSEvent.EventType.otherMouseDown, .otherMouseUp] {
+            guard let click = NSEvent.mouseEvent(with: type, location: NSPoint(x: 6, y: 6), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+                throw SmokeFailure.failed("No click to post")
+            }
+            NSApp.postEvent(click, atStart: false)
+        }
+        try await waitForCondition("click noted as activity") { commands.lastActivity == now }
+        now += 299
+        commands.checkIdle()
+        guard isOpen(), quiet() else { throw SmokeFailure.failed("A click in the app did not start the idle count again") }
+        now += 2
+        commands.checkIdle()
+        try await locked("locked by the idle time")
+        guard asked == ["vault.unlock"] else { throw SmokeFailure.failed("Idle lock asked: \(asked)") }
+        ExplorerStyle.browserPreferences.idleLockMinutes = 0
+
+        // What the app itself holds never keeps the folder open: with the Trash window watching
+        // the folder's own Trash, it locks with no question.
+        answering()
+        try await enter()
+        let trash = showTrash(browser)
+        try await Task.sleep(for: .milliseconds(1200))
+        asked = []
+        try await lock()
+        guard asked.isEmpty else { throw SmokeFailure.failed("The app's own Trash window kept the folder in use: \(asked) \(commands.messagesForSmoke)") }
+        trash.close()
+
+        // A file open in another process: said, with the way to lock all the same. Cancelled, the
+        // folder stays open; accepted, it is locked.
+        func hold() async throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
+            process.arguments = ["-f", folder.appendingPathComponent("note").path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            try await Task.sleep(for: .milliseconds(800))
+            guard process.isRunning else { throw SmokeFailure.failed("Could not hold a file of the folder open") }
+            return process
+        }
+        func release(_ process: Process) { if process.isRunning { process.terminate() }; process.waitUntilExit() }
+        answering()
+        try await enter()
+        var holder = try await hold()
+        asked = []; buttons = []
+        force = false
+        button.performClick(nil)
+        try await waitForCondition("folder in use said", timeout: .seconds(60)) { asked.contains("vault.in_use.title") && quiet() }
+        try await waitForCondition("tab above the folder kept open") { same(here(), root) && !browser.session.isLoading && row(name) != nil }
+        guard asked == ["vault.in_use.title"], buttons == [["vault.in_use.force", "dialog.cancel"]], isOpen(),
+              fm.fileExists(atPath: folder.appendingPathComponent("note").path), row(name)?.isOpenSecureFolder == true else {
+            release(holder)
+            throw SmokeFailure.failed("A folder in use was not kept open after Cancel: \(asked) \(buttons)")
+        }
+        asked = []
+        force = true
+        commands.lock(vault)
+        do { try await locked("locked all the same") } catch { release(holder); throw error }
+        release(holder)
+        guard asked == ["vault.in_use.title"] else { throw SmokeFailure.failed("Lock anyway: \(asked) \(commands.messagesForSmoke)") }
+
+        // The screen locked: forced with no question.
+        force = false
+        answering()
+        try await enter()
+        holder = try await hold()
+        asked = []
+        commands.lockAll(reason: .screenLocked)
+        do { try await locked("forced by the screen lock") } catch { release(holder); throw error }
+        release(holder)
+        guard asked.isEmpty else { throw SmokeFailure.failed("A lock by the screen asked: \(asked) \(commands.messagesForSmoke)") }
+        commands.answerForSmoke = nil
+    }
+
+    private func showTrash(_ browser: ExplorerWindowController) -> TrashBrowserController { browser.showTrash() }
+
+    /// The image files in this app's folder of caches: nothing decoded from a protected folder may
+    /// add one.
+    private func cachedPictureFiles() -> Set<String> {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+              let identifier = Bundle.main.bundleIdentifier,
+              let files = FileManager.default.enumerator(at: caches.appendingPathComponent(identifier), includingPropertiesForKeys: nil) else { return [] }
+        var found = Set<String>()
+        for case let file as URL in files {
+            guard let handle = try? FileHandle(forReadingFrom: file) else { continue }
+            defer { try? handle.close() }
+            let head = [UInt8]((try? handle.read(upToCount: 12)) ?? Data())
+            let picture = head.starts(with: [0x89, 0x50, 0x4E, 0x47]) || head.starts(with: [0xFF, 0xD8, 0xFF])
+                || head.starts(with: [0x49, 0x49, 0x2A]) || head.starts(with: [0x4D, 0x4D, 0x00, 0x2A])
+                || (head.count >= 8 && Array(head[4..<8]) == Array("ftyp".utf8))
+            if picture { found.insert(file.path) }
+        }
+        return found
+    }
+
+    /// The items of the Trash the app lists that are inside `folder` (an open protected folder).
+    private func trashed(inside folder: URL, _ entries: [TrashEntry]) -> [TrashEntry] {
+        let place = SecureFolderMounts.plain(folder.resolvingSymlinksInPath().path) + "/"
+        return entries.filter { SecureFolderMounts.plain($0.location.resolvingSymlinksInPath().path).hasPrefix(place) }
+    }
+
+    /// Inside an open protected folder everything is as in any folder of this Mac, and the
+    /// folder's own row is a folder's row. Leaves a picture, two folders (a favorite and a recent
+    /// one) and an item in the folder's Trash for `testLockedFolderKeepsItsPlaces`.
+    private func testOpenFolderAsAnyFolder(root: URL, browser: ExplorerWindowController, commands: SecureFolderCommands,
+                                           folder: URL, vault: URL) async throws -> FileEntry {
+        let fm = FileManager.default, files = FileCommands.shared, shortcuts = ExplorerStyle.folderShortcuts
+        func same(_ a: URL, _ b: URL) -> Bool { a.explorerIdentity == b.explorerIdentity }
+        func here() -> URL { browser.session.history.current.url }
+        func row(_ name: String) -> FileEntry? { browser.session.entries.first { $0.url.lastPathComponent == name } }
+        func show(_ url: URL) async throws {
+            browser.navigate(.visit(url))
+            try await waitForCondition("list at \(url.lastPathComponent)") { same(here(), url) && !browser.session.isLoading }
+        }
+        func listed(_ names: String...) async throws {
+            browser.navigate(.reload)
+            try await waitForCondition("\(names) listed") { !browser.session.isLoading && names.allSatisfy { row($0) != nil } }
+        }
+        let photo = folder.appendingPathComponent("photo.png")
+        let trips = folder.appendingPathComponent("Trips", isDirectory: true), bills = folder.appendingPathComponent("Bills", isDirectory: true)
+        try fm.copyItem(at: root.appendingPathComponent("Preview.png"), to: photo)
+        for place in [trips, bills] { try fm.createDirectory(at: place, withIntermediateDirectories: false) }
+        try Data("ticket".utf8).write(to: trips.appendingPathComponent("ticket.txt"))
+        try await show(folder)
+        try await listed("photo.png", "Trips", "Bills", "note")
+
+        // Pictures: shown small and in the preview, kept in memory, never written to disk.
+        let picturesOnDisk = cachedPictureFiles()
+        guard let picture = row("photo.png"), let note = row("note"), MediaKind.detect(picture) == .image else {
+            throw SmokeFailure.failed("Missing picture inside the protected folder")
+        }
+        let thumbnail = await Thumbnails.shared.load(picture, kind: .image, edge: 96)
+        let shown = await PreviewImageLoader.shared.prepare(picture, image: true, maximumEdge: 320)
+        let looked = await PreviewImageLoader.shared.prepare(note, image: false, maximumEdge: 320)
+        let kept = await PreviewImageLoader.shared.cachedItemCount
+        guard thumbnail != nil, Thumbnails.shared.cached(picture, edge: 96) != nil, case .image = shown, case .quickLook = looked, kept > 0 else {
+            throw SmokeFailure.failed("Pictures inside a protected folder are not shown: thumbnail \(thumbnail != nil), kept \(kept)")
+        }
+        guard cachedPictureFiles().subtracting(picturesOnDisk).isEmpty else {
+            throw SmokeFailure.failed("A picture from a protected folder was written to the caches")
+        }
+
+        // Tags (on an item and on the folder itself), Group by and the view mode, all remembered.
+        try FinderTags.change("Work", add: true, at: photo)
+        try FinderTags.change("Private", add: true, at: folder)
+        browser.setViewMode(.largeIcons)
+        browser.setGrouping(.tags)
+        try await waitForCondition("grouped by tag inside") {
+            browser.listGroups.contains { $0.title == .literal("Work") && $0.count == 1 }
+        }
+        guard browser.viewMode == .largeIcons, ExplorerStyle.folderViewModes.mode(for: folder.explorerIdentity) == .largeIcons,
+              ExplorerStyle.folderGroupings.grouping(for: folder.explorerIdentity) == .tags,
+              try FinderTags.readDetailed(folder).map(\.name) == ["Private"] else {
+            throw SmokeFailure.failed("View mode, grouping or tags inside a protected folder")
+        }
+
+        // Quick actions, permissions, Duplicate, Make Alias and favorites; Protect Folder stays out.
+        let converted = folder.appendingPathComponent("photo.jpg")
+        guard ImageQuickAction.jpeg.supports([picture]),
+              QuickActionCommands.menu(for: [picture], in: browser.window)?.item(withTitle: L10n.text("quick.jpeg")) != nil else {
+            throw SmokeFailure.failed("No quick actions inside a protected folder")
+        }
+        try await ImageQuickAction.jpeg.export([photo], to: converted)
+        try ItemPermissions.inspect(photo).apply(accessBits: 0o600, to: photo)
+        var info = stat()
+        guard fm.fileExists(atPath: converted.path), lstat(photo.path, &info) == 0, info.st_mode & 0o777 == 0o600 else {
+            throw SmokeFailure.failed("Quick action or permissions inside a protected folder")
+        }
+        let menu = NSMenu()
+        browser.rebuildContextMenu(menu, entries: [picture])
+        guard menu.item(withTitle: L10n.text("command.duplicate")) != nil, menu.item(withTitle: L10n.text("command.make_alias")) != nil,
+              menu.item(withTitle: L10n.text("search.tags_edit")) != nil else {
+            throw SmokeFailure.failed("Commands of a file inside a protected folder")
+        }
+        guard let tripsRow = row("Trips") else { throw SmokeFailure.failed("Missing folder inside") }
+        browser.rebuildContextMenu(menu, entries: [tripsRow])
+        guard menu.item(withTitle: L10n.text("favorites.add")) != nil, menu.item(withTitle: L10n.text("vault.protect")) == nil,
+              browser.canKeepAsShortcut(trips), browser.canKeepAsShortcut(folder), !browser.canKeepAsShortcut(vault) else {
+            throw SmokeFailure.failed("Favorites or Protect Folder inside a protected folder")
+        }
+        files.claim(browser)
+        files.duplicate([picture])
+        try await waitForCondition("duplicate inside", timeout: .seconds(30)) { !files.isBusy && fm.fileExists(atPath: folder.appendingPathComponent("photo (2).png").path) }
+
+        // Deleted: to the Trash of the folder's own volume, listed with where it came from, its
+        // name written nowhere else; Undo puts it back.
+        let origins = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MyExplorer/TrashOrigins")
+        let receipts = Set((try? fm.contentsOfDirectory(atPath: origins.path)) ?? [])
+        files.answerForSmoke = { _ in .alertSecondButtonReturn }
+        defer { files.answerForSmoke = nil }
+        func delete() async throws {
+            try await listed("photo.jpg")
+            guard let doomed = row("photo.jpg") else { throw SmokeFailure.failed("Missing item to delete") }
+            files.trash([doomed])
+            try await waitForCondition("deleted inside", timeout: .seconds(30)) {
+                !files.isBusy && files.undoKind == .trash && !fm.fileExists(atPath: converted.path)
+            }
+        }
+        try await delete()
+        var inTrash = trashed(inside: folder, try await TrashLibrary.shared.inventory().entries)
+        guard inTrash.map(\.name) == ["photo.jpg"], inTrash[0].original.map({ same($0, converted) }) == true,
+              Set((try? fm.contentsOfDirectory(atPath: origins.path)) ?? []) == receipts else {
+            throw SmokeFailure.failed("Deleted inside a protected folder: in its Trash \(inTrash.map(\.name)), origin \(inTrash.first?.original != nil)")
+        }
+        files.undo()
+        try await waitForCondition("Undo of a deletion inside", timeout: .seconds(30)) { !files.isBusy && fm.fileExists(atPath: converted.path) }
+        inTrash = trashed(inside: folder, try await TrashLibrary.shared.inventory().entries)
+        guard inTrash.isEmpty else { throw SmokeFailure.failed("Undo left the item in the protected folder's Trash") }
+        try await delete()
+
+        // A session saved from inside: the folder above, with the protected folder to select.
+        try await show(bills)
+        sessionPreferences.setRestoreTabs(true)
+        saveSession()
+        let saved = sessionPreferences.restorationPlan(fallback: root, availableConnectionIDs: []).map { $0.tabs[$0.activeIndex] }
+        sessionPreferences.setRestoreTabs(false)
+        guard let saved, same(saved.url, root), saved.selection == vault.lastPathComponent else {
+            throw SmokeFailure.failed("A tab inside a protected folder was saved as \(saved?.url.path ?? "nothing"), selecting \(saved?.selection ?? "nothing")")
+        }
+        // A favorite and a recent folder inside.
+        shortcuts.addFavorite(trips)
+        guard shortcuts.isFavorite(trips), shortcuts.visibleRecents(exists: FolderShortcuts.folderExists).contains(where: { $0.lastPathComponent == "Bills" }) else {
+            throw SmokeFailure.failed("Favorite or recent folder inside a protected folder not kept")
+        }
+
+        // Its own row: a drop and a paste go into it, and it can be a favorite and take tags.
+        try await show(root)
+        let rows = 0..<browser.numberOfRows(in: browser.table)
+        guard let open = row(folder.lastPathComponent), open.isOpenSecureFolder,
+              let target = rows.first(where: { browser.tableView(browser.table, typeSelectStringFor: nil, row: $0) == folder.lastPathComponent }),
+              let notes = row("Notes.txt"), let roadmap = row("Roadmap.csv"), let tableMenu = browser.table.menu else {
+            throw SmokeFailure.failed("Missing the open protected folder's row")
+        }
+        let board = NSPasteboard(name: .init("MyExplorer.VaultDropSmoke.\(UUID())"))
+        defer { board.releaseGlobally() }
+        board.writeObjects([notes.url as NSURL])
+        let drop = SmokeDraggingInfo(pasteboard: board, window: browser.window)
+        guard browser.tableView(browser.table, validateDrop: drop, proposedRow: target, proposedDropOperation: .on) == .copy,
+              browser.tableView(browser.table, acceptDrop: drop, row: target, dropOperation: .on) else {
+            throw SmokeFailure.failed("A drop on an open protected folder's row was refused")
+        }
+        try await waitForCondition("dropped into the protected folder", timeout: .seconds(30)) {
+            !files.isBusy && fm.fileExists(atPath: folder.appendingPathComponent("Notes.txt").path)
+        }
+        await files.copy([roadmap], cut: false)?.value
+        browser.rebuildContextMenu(tableMenu, entries: [open])
+        guard let paste = tableMenu.item(withTitle: L10n.text("command.paste_files")), let action = paste.action,
+              tableMenu.item(withTitle: L10n.text("favorites.add")) != nil, tableMenu.item(withTitle: L10n.text("search.tags_edit")) != nil,
+              NSApp.sendAction(action, to: paste.target, from: paste) else {
+            throw SmokeFailure.failed("Commands of an open protected folder's row")
+        }
+        try await waitForCondition("pasted into the protected folder", timeout: .seconds(30)) {
+            !files.isBusy && fm.fileExists(atPath: folder.appendingPathComponent("Roadmap.csv").path)
+        }
+        guard fm.fileExists(atPath: notes.url.path), fm.fileExists(atPath: roadmap.url.path) else {
+            throw SmokeFailure.failed("A copy into the protected folder took the originals")
+        }
+        try await show(folder)
+        return picture
+    }
+
+    /// Locked, a protected folder keeps its places: favorites and recent folders inside stay
+    /// (opening one asks the password and goes on), a saved tab reopens in the folder above, the
+    /// tree has its one row, and what was deleted inside is listed again once the folder is open.
+    private func testLockedFolderKeepsItsPlaces(root: URL, browser: ExplorerWindowController, commands: SecureFolderCommands,
+                                                folder: URL, vault: URL, picture: FileEntry) async throws {
+        let fm = FileManager.default, files = FileCommands.shared, shortcuts = ExplorerStyle.folderShortcuts
+        let trips = folder.appendingPathComponent("Trips", isDirectory: true)
+        func same(_ a: URL, _ b: URL) -> Bool { a.explorerIdentity == b.explorerIdentity }
+        func here() -> URL { browser.session.history.current.url }
+        func row(_ name: String) -> FileEntry? { browser.session.entries.first { $0.url.lastPathComponent == name } }
+        var asked: [String] = []
+        func answer(_ password: String?) {
+            asked = []
+            commands.answerForSmoke = { title, fields, _ in asked.append(title); return (password == nil ? 1 : 0, fields.map { _ in password ?? "" }) }
+        }
+        defer { commands.answerForSmoke = nil }
+        func idle() async throws {
+            try await waitForCondition("protected folders at rest", timeout: .seconds(60)) {
+                commands.validateMenuItem(NSMenuItem(title: "", action: #selector(SecureFolderCommands.configureMaster(_:)), keyEquivalent: ""))
+            }
+        }
+        func lock() async throws {
+            try await idle()
+            commands.lock(vault)
+            try await waitForCondition("locked again", timeout: .seconds(60)) {
+                !fm.fileExists(atPath: folder.path) && same(here(), root) && !browser.session.isLoading
+                    && row(vault.lastPathComponent)?.isLockedSecureFolder == true
+            }
+            try await idle()
+        }
+        guard let tab = browser.workspace.activeID else { throw SmokeFailure.failed("No tab") }
+
+        // Nothing decoded from the folder stays in memory, and its Trash is out of the list.
+        try await waitForCondition("pictures forgotten on locking") { Thumbnails.shared.cached(picture, edge: 96) == nil }
+        for _ in 0..<100 where await PreviewImageLoader.shared.cachedItemCount > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        guard await PreviewImageLoader.shared.cachedItemCount == 0,
+              trashed(inside: folder, try await TrashLibrary.shared.inventory().entries).isEmpty else {
+            throw SmokeFailure.failed("A locked protected folder left pictures in memory or items in the Trash list")
+        }
+
+        // The favorite and the recent folder inside are still there.
+        try await waitForCondition("known folders") { commands.lockedPlace(trips) != nil }
+        // (The favorite as it is kept, by its resolved path: /private/tmp for this fixture.)
+        guard !fm.fileExists(atPath: trips.path), FolderPresence.shared.exists(trips),
+              let favorite = shortcuts.favorites.first(where: { $0.lastPathComponent == "Trips" }), FolderPresence.shared.exists(favorite),
+              shortcuts.visibleRecents(exists: FolderPresence.shared.exists).contains(where: { $0.lastPathComponent == "Bills" }) else {
+            throw SmokeFailure.failed("Locking forgot a favorite or a recent folder inside the protected folder")
+        }
+
+        // The tab saved inside, at the next launch: the folder above, the folder selected, nothing asked.
+        answer("wrong")
+        let state = SessionTabState(url: root, selection: vault.lastPathComponent)
+        let restored = browser.workspace.addTab(at: state.url, select: false, startLoading: false, restorationFallback: root,
+                                                initialSelection: state.initialSelection)
+        browser.selectTab(id: restored.id)
+        try await waitForCondition("restored tab selects the locked folder") {
+            same(here(), root) && !browser.session.isLoading
+                && browser.selectedListEntries.map(\.url.lastPathComponent) == [vault.lastPathComponent]
+        }
+        guard asked.isEmpty, SecureFolderMounts.shared.mountPoint(ofVault: vault) == nil else {
+            throw SmokeFailure.failed("Restoring a tab asked for the password: \(asked)")
+        }
+        browser.closeTab(id: restored.id)
+        browser.selectTab(id: tab)
+        try await waitForCondition("back in the first tab") { same(here(), root) && !browser.session.isLoading }
+
+        // The tree: one row, locked. Clicked and the password cancelled, the selection goes back
+        // to the folder the list shows.
+        let outline = browser.tree.outline
+        guard let treeRoot = (0..<outline.numberOfRows).compactMap({ outline.item(atRow: $0) as? FolderNode }).first(where: { same($0.url, root) }) else {
+            throw SmokeFailure.failed("The fixture is not in the tree")
+        }
+        outline.expandItem(treeRoot)
+        func protected() -> [FolderNode] { (treeRoot.children ?? []).filter { $0.secureFolder != nil } }
+        func selected() -> FolderNode? { outline.item(atRow: outline.selectedRow) as? FolderNode }
+        try await waitForCondition("tree lists the locked folder once") {
+            protected().count == 1 && protected()[0].isLockedSecureFolder && protected()[0].title == folder.lastPathComponent
+                && treeRoot.children?.contains { same($0.url, folder) } == false && outline.row(forItem: protected()[0]) >= 0
+        }
+        guard !outline.isExpandable(protected()[0]) else { throw SmokeFailure.failed("A locked protected folder can be expanded in the tree") }
+        browser.syncTreeToOpenFolder()
+        guard selected() === treeRoot else { throw SmokeFailure.failed("The tree does not follow the list") }
+        answer(nil)
+        outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: protected()[0])), byExtendingSelection: false)
+        try await waitForCondition("cancelled password returns the tree's selection") { asked == ["vault.unlock"] && selected() === treeRoot }
+        try await idle()
+        guard same(here(), root), SecureFolderMounts.shared.mountPoint(ofVault: vault) == nil else {
+            throw SmokeFailure.failed("A cancelled password in the tree moved the list or opened the folder")
+        }
+
+        // Clicked and opened: the list goes in, and the tree has the open folder's one row.
+        answer("folder")
+        outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: protected()[0])), byExtendingSelection: false)
+        try await waitForCondition("opened from the tree", timeout: .seconds(60)) { same(here(), folder) && !browser.session.isLoading }
+        try await waitForCondition("tree lists the open folder once") {
+            protected().count == 1 && protected()[0].secureFolderOpen && same(protected()[0].url, folder) && selected() === protected()[0]
+        }
+        // As it was left: the view mode and the grouping of the folder.
+        guard asked == ["vault.unlock"], browser.viewMode == .largeIcons, browser.folderGrouping == .tags else {
+            throw SmokeFailure.failed("View mode or grouping not kept across locking: \(browser.viewMode) \(browser.folderGrouping), asked \(asked)")
+        }
+
+        // Its Trash is listed again, and Restore in the Trash window puts the item back.
+        let trash = browser.showTrash()
+        defer { trash.close() }
+        try await waitForCondition("the protected folder's Trash listed again", timeout: .seconds(30)) {
+            trash.isIdleForSmoke && self.trashed(inside: folder, trash.listedForSmoke).contains { $0.name == "photo.jpg" && $0.original != nil }
+        }
+        trash.putBackForSmoke { !self.trashed(inside: folder, [$0]).isEmpty }
+        try await waitForCondition("restored from the protected folder's Trash", timeout: .seconds(30)) {
+            !files.isBusy && trash.isIdleForSmoke && fm.fileExists(atPath: folder.appendingPathComponent("photo.jpg").path)
+                && self.trashed(inside: folder, trash.listedForSmoke).isEmpty
+        }
+        try await lock()
+        try await waitForCondition("tree lists the locked folder again") { protected().count == 1 && protected()[0].isLockedSecureFolder }
+        try await waitForCondition("its Trash left the window") { trash.isIdleForSmoke && self.trashed(inside: folder, trash.listedForSmoke).isEmpty }
+
+        // The favorite opened while its folder is locked: the password is asked and the visit goes on.
+        answer("folder")
+        browser.navigate(.visit(favorite))
+        try await waitForCondition("favorite inside a locked folder opened", timeout: .seconds(60)) {
+            here().lastPathComponent == "Trips" && !browser.session.isLoading && row("ticket.txt") != nil
+        }
+        guard asked == ["vault.unlock"] else { throw SmokeFailure.failed("A favorite inside a locked folder asked: \(asked)") }
+        try await lock()
+        shortcuts.removeFavorite(favorite)
+        outline.collapseItem(treeRoot)
+    }
+
+    /// With --preview, the window as it lists a protected folder: its one row and its padlock.
+    private func saveVaultPreview(_ browser: ExplorerWindowController, _ state: String) async throws {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--preview"), arguments.indices.contains(index + 1) else { return }
+        try await Task.sleep(for: .milliseconds(300))
+        let base = URL(fileURLWithPath: arguments[index + 1]).deletingPathExtension().path
+        try browser.savePreview(to: URL(fileURLWithPath: base + "-" + state + ".png"))
     }
 
     private func testLockDuringVaultAlert(commands: SecureFolderCommands, mount: URL, ordinaryFolder: URL) async throws {
@@ -6133,7 +7028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // Properties, with the permissions.
         FileCommands.shared.properties(file)
         try await waitForCondition("SFTP permissions") { FileCommands.shared.propertiesTextForSmoke.contains("rw-r-----") }
-        if let sheet = browser.window?.attachedSheet { browser.window?.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
+        FileCommands.shared.propertiesWindow?.finish(.alertFirstButtonReturn)
         guard FileCommands.shared.propertiesTextForSmoke.contains("sftp://") else { throw SmokeFailure.failed("SFTP properties address") }
 
         try await testSFTPWriting(top: top, inner: inner.url, root: root, browser: browser)
@@ -6872,14 +7767,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             try select(["meta.txt"])
             browser.properties(nil)
             try await waitForCondition("properties with Locked and Comments") {
-                browser.window?.attachedSheet != nil && FileCommands.shared.propertiesFields?.loaded != nil
+                FileCommands.shared.propertiesWindow?.window?.isVisible == true && FileCommands.shared.propertiesFields?.loaded != nil
             }
             return FileCommands.shared.propertiesFields!
         }
         func close(_ code: Int) async throws {
-            guard let sheet = browser.window?.attachedSheet else { throw SmokeFailure.failed("No Properties sheet") }
-            browser.window?.endSheet(sheet, returnCode: NSApplication.ModalResponse(code))
-            try await waitForCondition("properties closed") { browser.window?.attachedSheet == nil }
+            guard let properties = FileCommands.shared.propertiesWindow else { throw SmokeFailure.failed("No Properties window") }
+            properties.finish(NSApplication.ModalResponse(code))
+            try await waitForCondition("properties closed") { FileCommands.shared.propertiesWindow == nil && properties.window?.isVisible != true }
             try await idle()
         }
         let ok = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
@@ -6887,6 +7782,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         var fields = try await open()
         guard fields.locked.isEnabled, fields.locked.state == .off, fields.comment.string.isEmpty, fields.locked.toolTip == L10n.text("properties.locked_help") else {
             throw SmokeFailure.failed("Properties did not start unlocked and without a comment")
+        }
+        // A window of its own that can be moved, not a sheet, showing what it knows about the item.
+        guard let properties = FileCommands.shared.propertiesWindow, let panel = properties.window, browser.window?.attachedSheet == nil,
+              panel.isMovable, panel.styleMask.contains(.titled), panel.title.hasPrefix("meta.txt"), NSApp.modalWindow == nil else {
+            throw SmokeFailure.failed("Properties is not a movable window of its own")
+        }
+        panel.layoutIfNeeded()
+        let details = properties.details
+        guard let scroll = details.enclosingScrollView, scroll.frame.width >= 400, scroll.frame.height >= 200,
+              details.frame.width >= 380, details.frame.height >= 60, !details.isHiddenOrHasHiddenAncestor,
+              details.string.contains(L10n.text("properties.path")), details.string.contains("meta.txt"),
+              let manager = details.layoutManager, let container = details.textContainer,
+              manager.usedRect(for: container).height >= 60, details.textColor == .labelColor else {
+            throw SmokeFailure.failed("Properties does not show the item's details: \(details.frame) in \(details.enclosingScrollView?.frame ?? .zero)")
+        }
+        let moved = NSPoint(x: panel.frame.minX + 60, y: panel.frame.minY - 40)
+        panel.setFrameOrigin(moved)
+        guard panel.frame.origin == moved else { throw SmokeFailure.failed("The Properties window did not move") }
+        // For looking at the window after a run: PROPERTIES_SMOKE_PICTURE=<file.png> scripts/smoke-test.sh file-commands.
+        if let picture = ProcessInfo.processInfo.environment["PROPERTIES_SMOKE_PICTURE"],
+           let view = panel.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            // The window's own background is not the view's: painted first, or light text is lost.
+            panel.effectiveAppearance.performAsCurrentDrawingAppearance {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                NSColor.windowBackgroundColor.setFill()
+                NSRect(origin: .zero, size: bitmap.size).fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: picture))
         }
         fields.locked.state = .on; fields.comment.string = "Relatório 報告"
         try await close(ok)
@@ -7255,6 +8181,15 @@ private final class SmokeDraggingInfo: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
                                 searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
                                 using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+/// What the app answered for a promised file.
+final class PromiseSmokeAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answer: (Error?)?
+    var done: Bool { lock.withLock { answer != nil } }
+    var error: Error? { lock.withLock { answer ?? nil } }
+    func set(_ error: Error?) { lock.withLock { answer = .some(error) } }
 }
 
 /// Only injected into the isolated smoke account store; it never opens a network connection.

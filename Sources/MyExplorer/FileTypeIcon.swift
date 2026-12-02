@@ -48,6 +48,30 @@ enum FileTypeIcon {
         return Appearance(symbol: "doc.fill", color: .secondaryLabelColor, icon: .file)
     }
 
+    /// A protected folder: the folder with a padlock on its corner, closed while it asks for the
+    /// password and open while the folder is.
+    static func secureFolderImage(open: Bool, side: CGFloat) -> NSImage {
+        let description = L10n.text(open ? "kind.secure_folder_open" : "kind.secure_folder")
+        let folder = PremiumIcons.image(.folder, side: side)
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { bounds in
+            folder.draw(in: bounds)
+            let badge = (side * 0.52).rounded()
+            let disc = NSRect(x: bounds.maxX - badge, y: 0, width: badge, height: badge)
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(ovalIn: disc).fill()
+            let configuration = NSImage.SymbolConfiguration(pointSize: badge * 0.6, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [open ? .systemGreen : .labelColor]))
+            if let lock = NSImage(systemSymbolName: open ? "lock.open.fill" : "lock.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration) {
+                let size = lock.size
+                lock.draw(in: NSRect(x: disc.midX - size.width / 2, y: disc.midY - size.height / 2, width: size.width, height: size.height))
+            }
+            return true
+        }
+        image.accessibilityDescription = description
+        return image
+    }
+
     /// Icon side for a row of the given height; the file list and the folder tree share it.
     static func iconSide(rowHeight: CGFloat) -> CGFloat { min(30, max(22, rowHeight - 7)) }
     static var listRowHeight: CGFloat { max(29, ExplorerStyle.preferences.fontSize(for: .files) + 14) }
@@ -61,7 +85,10 @@ enum FileTypeIcon {
         cell.setIconSize(side)
         cell.icon.imageScaling = .scaleProportionallyUpOrDown
         cell.icon.imageAlignment = .alignCenter
-        if entry.isPackage && entry.url.isFileURL {
+        if entry.secureFolderURL != nil, entry.isDirectory, entry.url.isFileURL {
+            cell.icon.image = secureFolderImage(open: entry.isOpenSecureFolder, side: side)
+            cell.icon.contentTintColor = nil
+        } else if entry.isPackage && entry.url.isFileURL {
             cell.icon.image = NSWorkspace.shared.icon(forFile: entry.url.path)
             cell.icon.contentTintColor = nil
         } else {

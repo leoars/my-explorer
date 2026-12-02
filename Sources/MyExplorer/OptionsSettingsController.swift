@@ -56,6 +56,8 @@ final class OptionsSettingsController: DialogWindowController {
     let showFavorites = NSButton(checkboxWithTitle: L10n.text("options.show_favorites"), target: nil, action: nil)
     let showRecents = NSButton(checkboxWithTitle: L10n.text("options.show_recents"), target: nil, action: nil)
     let recentLimit = NSPopUpButton()
+    /// After how long with no key or click the open protected folders are locked (the direct version).
+    let idleLock = NSPopUpButton()
     private let preferences: StartupPreferences
     private let sessionPreferences: SessionPreferences
 
@@ -118,6 +120,18 @@ final class OptionsSettingsController: DialogWindowController {
         tabsHelp.textColor = .secondaryLabelColor
         #if !APP_STORE
         let master = NSButton(title: L10n.text("vault.master"), target: self, action: #selector(configureMaster))
+        idleLock.addItems(withTitles: SecureFolderIdleLock.choices.map {
+            $0 == 0 ? L10n.text("options.idle_lock.never")
+                : L10n.format("options.idle_lock.minutes", NumberFormatter.localizedString(from: NSNumber(value: $0), number: .none))
+        })
+        idleLock.selectItem(at: SecureFolderIdleLock.choices.firstIndex(of: ExplorerStyle.browserPreferences.idleLockMinutes) ?? 0)
+        idleLock.target = self; idleLock.action = #selector(idleLockChanged)
+        idleLock.setAccessibilityLabel(L10n.text("options.idle_lock"))
+        idleLock.setAccessibilityIdentifier("options.idleLock")
+        let idleRow = NSStackView(views: [NSTextField(labelWithString: L10n.text("options.idle_lock")), idleLock])
+        idleRow.spacing = 10
+        let idleHelp = NSTextField(wrappingLabelWithString: L10n.text("options.idle_lock_help"))
+        idleHelp.textColor = .secondaryLabelColor
         fileViewer.target = self
         fileViewer.action = #selector(fileViewerChanged)
         fileViewer.setAccessibilityIdentifier("options.fileViewer")
@@ -181,7 +195,7 @@ final class OptionsSettingsController: DialogWindowController {
         accessRow.spacing = 10
         let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, selectNextAfterDeletion, selectNextHelp, recordMacroTiming, macroTimingHelp, accessRow])
         #else
-        let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, selectNextAfterDeletion, selectNextHelp, recordMacroTiming, macroTimingHelp, fileViewer, fileViewerHelp, updateControls, updateStatus, fonts, master])
+        let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, selectNextAfterDeletion, selectNextHelp, recordMacroTiming, macroTimingHelp, fileViewer, fileViewerHelp, updateControls, updateStatus, fonts, master, idleRow, idleHelp])
         #endif
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -262,6 +276,7 @@ final class OptionsSettingsController: DialogWindowController {
         ] + gitHelpLabels.map { $0.widthAnchor.constraint(equalTo: gitStack.widthAnchor) })
         #if !APP_STORE
         updateStatus.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        idleHelp.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         #endif
         // Tall enough for everything the General tab holds, in any language and font size.
         generalView.layoutSubtreeIfNeeded()
@@ -333,6 +348,10 @@ final class OptionsSettingsController: DialogWindowController {
         ExplorerStyle.folderShortcuts.recentLimit = FolderShortcuts.recentLimits[sender.indexOfSelectedItem]
     }
     @objc private func clearRecentFolders(_ sender: Any?) { ExplorerStyle.folderShortcuts.clearRecents() }
+    @objc private func idleLockChanged(_ sender: NSPopUpButton) {
+        guard SecureFolderIdleLock.choices.indices.contains(sender.indexOfSelectedItem) else { return }
+        ExplorerStyle.browserPreferences.idleLockMinutes = SecureFolderIdleLock.choices[sender.indexOfSelectedItem]
+    }
     @objc private func configureMaster(_ sender: Any?) { onMasterPassword?() }
     @objc private func connectAssistant() { onConnectAssistant?() }
     @objc private func showFonts(_ sender: Any?) { onShowFonts?() }

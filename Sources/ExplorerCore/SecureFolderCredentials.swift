@@ -86,9 +86,13 @@ struct SecureFolderCredentials: Codable {
     let id: UUID
     private let folder: SecureFolderPasswordEnvelope
     private let recovery: Data
+    /// True once the content sits at the root of the image, where it is mounted under the folder's
+    /// own name. Absent for an image made with the content under "Files": moved on its next opening.
+    let contentAtRoot: Bool?
 
-    init(id: UUID, secret: Data, password: String, recoveryKey: SymmetricKey) throws {
+    init(id: UUID, secret: Data, password: String, recoveryKey: SymmetricKey, contentAtRoot: Bool? = true) throws {
         self.id = id
+        self.contentAtRoot = contentAtRoot
         folder = try SecureFolderPasswordEnvelope(
             sealing: secret, password: password, context: Self.context(id, slot: "folder")
         )
@@ -111,9 +115,12 @@ struct SecureFolderCredentials: Codable {
         )
     }
 
-    private init(id: UUID, folder: SecureFolderPasswordEnvelope, recovery: Data) {
-        self.id = id; self.folder = folder; self.recovery = recovery
+    private init(id: UUID, folder: SecureFolderPasswordEnvelope, recovery: Data, contentAtRoot: Bool?) {
+        self.id = id; self.folder = folder; self.recovery = recovery; self.contentAtRoot = contentAtRoot
     }
+
+    /// The same passwords, the content noted as moved to the root of the image.
+    func markingContentAtRoot() -> Self { Self(id: id, folder: folder, recovery: recovery, contentAtRoot: true) }
 
     /// The same folder password, its recovery entry sealed for another master's key: the folder's
     /// secret (and so its encrypted image) does not change.
@@ -121,11 +128,11 @@ struct SecureFolderCredentials: Codable {
         guard let combined = try AES.GCM.seal(secret, using: recoveryKey, authenticating: Self.context(id, slot: "recovery")).combined else {
             throw SecureFolderCredentialError.keyDerivationFailed
         }
-        return Self(id: id, folder: folder, recovery: combined)
+        return Self(id: id, folder: folder, recovery: combined, contentAtRoot: contentAtRoot)
     }
 
     func resettingPassword(to newPassword: String, recoveryKey: SymmetricKey) throws -> Self {
-        try Self(id: id, secret: secret(recoveryKey: recoveryKey), password: newPassword, recoveryKey: recoveryKey)
+        try Self(id: id, secret: secret(recoveryKey: recoveryKey), password: newPassword, recoveryKey: recoveryKey, contentAtRoot: contentAtRoot)
     }
 
     private static func context(_ id: UUID, slot: String) -> Data {

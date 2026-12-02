@@ -11,6 +11,9 @@ public struct TrashEntry: Sendable {
     fileprivate let parent: TrashIdentity
     fileprivate let identity: TrashIdentity
     fileprivate let origin: TrashRestoreOrigin?
+    /// In the Trash of an open protected folder, whose volume takes another device number each
+    /// time it is mounted: what was noted there is told apart without that number.
+    fileprivate var remountable = false
 }
 
 public struct TrashInventory: Sendable {
@@ -33,6 +36,9 @@ public actor TrashLibrary {
         self.roots = roots
     }
 
+    /// Where the receipts of one protected folder's Trash are kept, inside that Trash.
+    static let protectedReceipts = ".myexplorer-origins"
+
     // Ask Foundation for this user's Trash on each local volume. Never create a Trash while browsing.
     private static func systemRoots() -> [URL] {
         let fm = FileManager.default
@@ -44,42 +50,68 @@ public actor TrashLibrary {
                   let root = try? fm.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: volume, create: false) else { continue }
             result.append(root)
         }
-        return result
+        return result + protectedRoots()
+    }
+
+    /// An open protected folder is a volume kept out of the Finder's sight, with a Trash of its
+    /// own: what is deleted inside it stays there, encrypted, and shows while the folder is open.
+    static func protectedRoots() -> [URL] {
+        SecureFolderMounts.shared.open.compactMap { mount in
+            guard let root = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: mount.mountPoint, create: false),
+                  SecureFolderMounts.shared.mount(enclosing: root) != nil else { return nil }
+            return root
+        }
+    }
+
+    /// The folder of receipts for a Trash that is inside an open protected folder: the names
+    /// of what was deleted there are never written outside it.
+    private nonisolated static func protectedReceipts(inTrash root: URL) -> URL? {
+        SecureFolderMounts.shared.mount(enclosing: root) == nil ? nil : root.appendingPathComponent(protectedReceipts, isDirectory: true)
     }
 
     private nonisolated func receiptFile(_ location: URL) -> URL {
         let digest = SHA256.hash(data: Data(location.standardizedFileURL.path.utf8))
-        return directory.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined() + ".json")
+        let folder = Self.protectedReceipts(inTrash: location.deletingLastPathComponent()) ?? directory
+        return folder.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined() + ".json")
     }
 
     /// Each receipt is a file of its own, so items going to the Trash together write theirs at once.
     nonisolated func record(_ item: TrashedItem) throws {
-        // Never persist the decrypted paths of a private, transient vault mount.
-        guard !SecureFolderService.isSessionURL(item.origin.url) else { return }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+        let file = receiptFile(item.location)
+        // Something from inside a protected folder that left its volume: its name is not noted.
+        guard !SecureFolderService.isInsideOpenFolder(item.origin.url) || SecureFolderService.isInsideOpenFolder(file) else { return }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(item).write(to: receiptFile(item.location), options: .atomic)
+        try JSONEncoder().encode(item).write(to: file, options: .atomic)
     }
 
     public func inventory() throws -> TrashInventory {
         let fm = FileManager.default
-        let receipts: [URL]
-        do { receipts = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
+        var receipts: [(file: URL, trash: String?)]
+        do { receipts = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).map { ($0, nil) } }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { receipts = [] }
+        let trashes = roots()
+        for root in trashes {
+            guard let folder = Self.protectedReceipts(inTrash: root) else { continue }
+            // A receipt kept in a protected folder's Trash speaks only of that Trash.
+            receipts += ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).map { ($0, root.standardizedFileURL.path) }
+        }
         var known: [String: TrashedItem] = [:]
-        for file in receipts where file.pathExtension == "json" {
+        for (file, trash) in receipts where file.pathExtension == "json" {
             try Task.checkCancellation()
             if let data = try? Data(contentsOf: file), let item = try? JSONDecoder().decode(TrashedItem.self, from: data),
-               item.location.isFileURL, item.origin.url.isFileURL, file.lastPathComponent == receiptFile(item.location).lastPathComponent {
+               item.location.isFileURL, item.origin.url.isFileURL, file.lastPathComponent == receiptFile(item.location).lastPathComponent,
+               trash == nil || item.location.deletingLastPathComponent().standardizedFileURL.path == trash {
                 known[item.location.standardizedFileURL.path] = item
             }
         }
         var entries: [TrashEntry] = [], unreadable: [URL] = [], readableRoots: [URL] = []
         var seen: Set<String> = []
-        for root in roots() {
+        for root in trashes {
             try Task.checkCancellation()
             let path = root.standardizedFileURL.path
             guard seen.insert(path).inserted else { continue }
+            let remountable = Self.protectedReceipts(inTrash: root) != nil
             var parentInfo = stat()
             guard lstat(root.path, &parentInfo) == 0 else {
                 if errno != ENOENT { unreadable.append(root) }
@@ -104,7 +136,7 @@ public actor TrashLibrary {
                 unreadable.append(root)
                 urls = receiptsHere.map(\.location)
             }
-            for url in urls where ![".DS_Store", ".localized"].contains(url.lastPathComponent) {
+            for url in urls where ![".DS_Store", ".localized", Self.protectedReceipts].contains(url.lastPathComponent) {
                 try Task.checkCancellation()
                 var info = stat()
                 guard lstat(url.path, &info) == 0 else {
@@ -113,8 +145,9 @@ public actor TrashLibrary {
                 }
                 let identity = TrashIdentity(info)
                 let item = known[url.standardizedFileURL.path]
-                let origin = item?.origin.item == identity ? item?.origin : nil
-                entries.append(.init(location: url, original: origin?.url, parent: TrashIdentity(parentInfo), identity: identity, origin: origin))
+                let origin = item.flatMap { $0.origin.item.matches(identity, acrossMounts: remountable) ? $0.origin : nil }
+                entries.append(.init(location: url, original: origin?.url, parent: TrashIdentity(parentInfo), identity: identity,
+                                     origin: origin, remountable: remountable))
             }
         }
         return TrashInventory(entries: entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
@@ -145,7 +178,8 @@ public actor TrashLibrary {
         guard parent >= 0 else { throw LocalTransferFailure(.invalidDestination) }
         defer { close(parent) }
         var info = stat()
-        guard fstat(parent, &info) == 0, directory != nil || TrashIdentity(info) == entry.origin?.parent else {
+        guard fstat(parent, &info) == 0,
+              directory != nil || entry.origin?.parent.matches(TrashIdentity(info), acrossMounts: entry.remountable) == true else {
             throw LocalTransferFailure(.changed)
         }
         let proposed = folder.appendingPathComponent(entry.name)

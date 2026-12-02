@@ -15,6 +15,7 @@ public final class BrowserViewPreferences {
         static let autoplayMedia = "browser.autoplayMedia"
         static let selectNextAfterDeletion = "browser.selectNextAfterDeletion"
         static let recordMacroTiming = "macros.recordTiming"
+        static let idleLockMinutes = "secureFolders.idleLockMinutes"
         static let columns = "browserView.columns"
         static let sortKey = "browserView.sortKey"
         static let sortAscending = "browserView.sortAscending"
@@ -45,6 +46,13 @@ public final class BrowserViewPreferences {
     public var recordMacroTiming: Bool {
         get { boolean(forKey: Keys.recordMacroTiming, fallback: true) }
         set { defaults.set(newValue, forKey: Keys.recordMacroTiming) }
+    }
+
+    /// After how many minutes with no key or click in the app the open protected folders are
+    /// locked; 0 (the default) is never. One of `SecureFolderIdleLock.choices`.
+    public var idleLockMinutes: Int {
+        get { SecureFolderIdleLock.normalized(defaults.integer(forKey: Keys.idleLockMinutes)) }
+        set { defaults.set(SecureFolderIdleLock.normalized(newValue), forKey: Keys.idleLockMinutes) }
     }
 
     /// Whether a video or a sound opened in the media viewer starts playing by itself.

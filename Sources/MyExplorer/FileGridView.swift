@@ -542,10 +542,13 @@ final class Thumbnails {
 
     func cached(_ entry: FileEntry, edge: Int) -> NSImage? { cache.object(forKey: key(entry, edge)) }
 
-    func removeAll() { cache.removeAllObjects() }
+    /// Also when protected folders are locked: a picture still being decoded then is not kept either.
+    func removeAll() { cache.removeAllObjects(); generation += 1 }
+    private var generation = 0
 
     func load(_ entry: FileEntry, kind: MediaKind, edge: Int) async -> NSImage? {
         if let cached = cached(entry, edge: edge) { return cached }
+        let asked = generation
         // The latest request goes first: what was asked for last is what is on screen now.
         if running < simultaneous { running += 1 } else { await withCheckedContinuation { waiting.append($0) } }
         defer { if let next = waiting.popLast() { next.resume() } else { running -= 1 } }
@@ -555,10 +558,7 @@ final class Thumbnails {
         else { return nil }
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         let image = NSImage(cgImage: decoded.image, size: NSSize(width: CGFloat(decoded.image.width) / scale, height: CGFloat(decoded.image.height) / scale))
-        // What is inside a protected folder is not kept once it leaves the screen.
-        if !SecureFolderService.isSessionURL(url) {
-            cache.setObject(image, forKey: key(entry, edge), cost: decoded.image.bytesPerRow * decoded.image.height)
-        }
+        if asked == generation { cache.setObject(image, forKey: key(entry, edge), cost: decoded.image.bytesPerRow * decoded.image.height) }
         return image
     }
 

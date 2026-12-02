@@ -34,10 +34,45 @@ final class SecureFolderVolumeTests: XCTestCase {
             try content.write(to: source.appendingPathComponent(filename))
 
             try await service.configureMasterPassword(current: nil, new: "master-one")
-            let vault = try await service.protect(source, password: "folder-one", masterPassword: "master-one")
-            XCTAssertTrue(SecureFolderService.isVault(vault))
+            let external = try await service.protect(source, password: "folder-one", masterPassword: "master-one")
+            XCTAssertTrue(SecureFolderService.isVault(external))
             XCTAssertFalse(files.fileExists(atPath: source.path))
-            XCTAssertFalse(try files.subpathsOfDirectory(atPath: vault.path).contains { $0.contains(filename) })
+            XCTAssertFalse(try files.subpathsOfDirectory(atPath: external.path).contains { $0.contains(filename) })
+            // hdiutil is refused a mount point on a volume without owners (exFAT, FAT): the image
+            // is attached without mounting and its volume mounted there by hand. The folder opens
+            // in its own place, and locking leaves neither a mount nor an attached image.
+            let inPlace = try await service.unlock(external, password: "folder-one")
+            XCTAssertEqual(inPlace.pathComponents.suffix(2), source.pathComponents.suffix(2))
+            XCTAssertEqual(try Data(contentsOf: inPlace.appendingPathComponent(filename)), content)
+            try Data("written on exFAT".utf8).write(to: inPlace.appendingPathComponent("added.txt"))
+            XCTAssertFalse(SecureFolderDisk.attachedDevices(ofImageIn: external).isEmpty)
+            try await service.lock(external)
+            XCTAssertFalse(files.fileExists(atPath: source.path))
+            XCTAssertTrue(SecureFolderDisk.attachedDevices(ofImageIn: external).isEmpty)
+            XCTAssertTrue(try files.contentsOfDirectory(atPath: config.appendingPathComponent("MountPoints").path).isEmpty)
+            // In use, it stays open until forced, there too.
+            _ = try await service.unlock(external, password: "folder-one")
+            XCTAssertEqual(try Data(contentsOf: inPlace.appendingPathComponent("added.txt")), Data("written on exFAT".utf8))
+            let held = try FileHandle(forReadingFrom: inPlace.appendingPathComponent("added.txt"))
+            do { try await service.lock(external); XCTFail("Locked with a file open") } catch SecureFolderDiskError.inUse {}
+            try await service.lock(external, force: true)
+            try? held.close()
+            XCTAssertFalse(files.fileExists(atPath: source.path))
+            XCTAssertTrue(SecureFolderDisk.attachedDevices(ofImageIn: external).isEmpty)
+            // What a run that ended without locking left mounted there is cleaned up by the next.
+            var interrupted: SecureFolderService? = SecureFolderService(directory: config)
+            _ = try await interrupted?.unlock(external, password: "folder-one")
+            interrupted = nil
+            try await SecureFolderService(directory: config).lockAll()
+            XCTAssertFalse(files.fileExists(atPath: source.path))
+            XCTAssertTrue(SecureFolderDisk.attachedDevices(ofImageIn: external).isEmpty)
+            XCTAssertTrue(try files.contentsOfDirectory(atPath: config.appendingPathComponent("MountPoints").path).isEmpty)
+            print("exFAT leftovers beside the package:", try files.contentsOfDirectory(atPath: volume.path).sorted())
+            let home = fixture.appendingPathComponent("home", isDirectory: true)
+            try files.createDirectory(at: home, withIntermediateDirectories: false)
+            let vault = home.appendingPathComponent(external.lastPathComponent, isDirectory: true)
+            try files.moveItem(at: external, to: vault)
+            let opened = home.appendingPathComponent("Research", isDirectory: true)
             let firstMount = try await service.unlock(vault, password: "folder-one")
             XCTAssertEqual(try Data(contentsOf: firstMount.appendingPathComponent(filename)), content)
             XCTAssertTrue(files.fileExists(atPath: firstMount.appendingPathComponent("empty").path))
@@ -59,8 +94,11 @@ final class SecureFolderVolumeTests: XCTestCase {
             service = restarted
             try await restarted.lockAll()
             XCTAssertFalse(files.fileExists(atPath: firstMount.appendingPathComponent(filename).path))
-            let mountRoot = config.appendingPathComponent("Mounts")
-            XCTAssertTrue(try files.contentsOfDirectory(atPath: mountRoot.path).isEmpty)
+            // The folder was open in its own place, and nothing is left of that.
+            XCTAssertEqual(firstMount.pathComponents.suffix(2), opened.pathComponents.suffix(2))
+            XCTAssertFalse(files.fileExists(atPath: opened.path))
+            XCTAssertTrue(try files.contentsOfDirectory(atPath: config.appendingPathComponent("MountPoints").path).isEmpty)
+            XCTAssertTrue(try files.contentsOfDirectory(atPath: config.appendingPathComponent("Mounts").path).isEmpty)
 
             try diskImage(["detach", volume.path])
             attached = false

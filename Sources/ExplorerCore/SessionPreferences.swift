@@ -7,12 +7,24 @@ public struct SessionTabState: Equatable, Sendable {
     public let sortKey: EntrySortKey
     public let sortAscending: Bool
     public let showHidden: Bool
+    /// The item of the folder to select when the tab is restored: the protected folder the tab
+    /// was inside, which reopens locked, in the folder above it.
+    public let selection: String?
 
-    public init(url: URL, sortKey: EntrySortKey = .name, sortAscending: Bool = true, showHidden: Bool = false) {
+    public init(url: URL, sortKey: EntrySortKey = .name, sortAscending: Bool = true, showHidden: Bool = false, selection: String? = nil) {
         self.url = url
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.showHidden = showHidden
+        self.selection = selection.flatMap(Self.safeSelection)
+    }
+
+    /// What the tab selects on its first listing.
+    public var initialSelection: Set<String>? { selection.map { [url.appendingPathComponent($0).explorerIdentity] } }
+
+    /// One name of a folder's own items, never a path.
+    static func safeSelection(_ name: String) -> String? {
+        name.isEmpty || name == "." || name == ".." || name.contains("/") || name.utf8.contains(0) || name.utf8.count > 1024 ? nil : name
     }
 }
 
@@ -36,7 +48,8 @@ public struct SessionRestorePlan: Equatable, Sendable {
         var positions: [URL: Int] = [:], active = 0
         for (i, tab) in tabs.enumerated() {
             let url = urls[i]
-            let state = SessionTabState(url: url, sortKey: tab.sortKey, sortAscending: tab.sortAscending, showHidden: tab.showHidden)
+            let state = SessionTabState(url: url, sortKey: tab.sortKey, sortAscending: tab.sortAscending, showHidden: tab.showHidden,
+                                        selection: tab.selection)
             if migrated.contains(url), let position = positions[url] {
                 if i == activeIndex { active = position; restored[position] = state }
                 continue
@@ -85,7 +98,7 @@ public final class SessionPreferences {
         let end = min(tabs.count, start + Self.maximumTabs)
         let stored = tabs[start..<end].map { tab in
             StoredSessionTab(location: StartupPreferences.safeLocation(tab.url)?.absoluteString,
-                sortKey: tab.sortKey.rawValue, sortAscending: tab.sortAscending, showHidden: tab.showHidden)
+                sortKey: tab.sortKey.rawValue, sortAscending: tab.sortAscending, showHidden: tab.showHidden, selection: tab.selection)
         }
         let payload = StoredSession(version: Self.version, tabs: stored, activeIndex: active - start)
         guard let data = try? JSONEncoder().encode(payload), data.count <= Self.maximumSnapshotBytes else {
@@ -114,9 +127,11 @@ public final class SessionPreferences {
         var sanitized: [StoredSessionTab] = []
         let tabs = payload.tabs.enumerated().map { index, tab in
             let safe = tab.location.flatMap { $0.utf8.count <= 16_384 ? URL(string: $0) : nil }.flatMap(StartupPreferences.safeLocation)
+            // A selection belongs to its own folder: it does not follow a tab to the fallback.
+            let selection = safe == nil ? nil : tab.selection.flatMap(SessionTabState.safeSelection)
             sanitized.append(StoredSessionTab(location: safe?.absoluteString,
                 sortKey: (EntrySortKey(rawValue: tab.sortKey) ?? .name).rawValue,
-                sortAscending: tab.sortAscending, showHidden: tab.showHidden))
+                sortAscending: tab.sortAscending, showHidden: tab.showHidden, selection: selection))
             let restored: URL
             if let safe {
                 if let remote = RemoteLocation.parse(safe), !availableConnectionIDs.contains(remote.connectionID) {
@@ -128,7 +143,7 @@ public final class SessionPreferences {
                 restored = safeFallback
             }
             return SessionTabState(url: restored, sortKey: EntrySortKey(rawValue: tab.sortKey) ?? .name,
-                sortAscending: tab.sortAscending, showHidden: tab.showHidden)
+                sortAscending: tab.sortAscending, showHidden: tab.showHidden, selection: reasons[index] == nil ? selection : nil)
         }
         let activeIndex = min(max(payload.activeIndex, 0), tabs.count - 1)
         // Rewrite only our schema fields, removing any injected unsafe URL or unknown
@@ -151,4 +166,5 @@ private struct StoredSessionTab: Codable {
     let sortKey: String
     let sortAscending: Bool
     let showHidden: Bool
+    var selection: String?
 }

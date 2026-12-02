@@ -31,10 +31,20 @@ final class SecureFolderDiskTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: source.path))
         XCTAssertEqual(try Set(fm.contentsOfDirectory(atPath: vault.path)), ["contents.sparsebundle", "credentials.json"])
         let mount = root.appendingPathComponent("Mounted")
+        // Nothing is mounted where there is no empty directory made for it.
+        XCTAssertThrowsError(try SecureFolderDisk.mount(in: vault, secret: secret, at: mount))
+        try fm.createDirectory(at: mount, withIntermediateDirectories: false)
+        try Data().write(to: mount.appendingPathComponent("ocupado"))
+        XCTAssertThrowsError(try SecureFolderDisk.mount(in: vault, secret: secret, at: mount)) {
+            XCTAssertEqual($0 as? SecureFolderDiskError, .nameTaken(mount))
+        }
+        try fm.removeItem(at: mount.appendingPathComponent("ocupado"))
         XCTAssertThrowsError(try SecureFolderDisk.mount(in: vault, secret: Data("wrong".utf8), at: mount))
         try SecureFolderDisk.mount(in: vault, secret: secret, at: mount)
-        let files = mount.appendingPathComponent("Files")
-        defer { if fm.fileExists(atPath: files.path) { try? SecureFolderDisk.unmount(mount) } }
+        // The content is the root of the volume: the volume mounts as the folder itself.
+        let files = mount
+        defer { if fm.fileExists(atPath: files.appendingPathComponent("arquivo privado").path) { try? SecureFolderDisk.unmount(mount) } }
+        XCTAssertFalse(fm.fileExists(atPath: mount.appendingPathComponent("Files").path))
         XCTAssertEqual(try String(contentsOf: files.appendingPathComponent("arquivo privado"), encoding: .utf8), "conteúdo privado")
         let mountedFile = files.appendingPathComponent("arquivo privado")
         var returnedTag = [UInt8](repeating: 0, count: tag.count)
@@ -45,7 +55,7 @@ final class SecureFolderDiskTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: files.appendingPathComponent("Vazia").path))
         try Data([42]).write(to: files.appendingPathComponent("alterado"))
         try SecureFolderDisk.unmount(mount)
-        XCTAssertFalse(fm.fileExists(atPath: files.path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: mount.path), [])
         try SecureFolderDisk.mount(in: vault, secret: secret, at: mount)
         XCTAssertEqual(try Data(contentsOf: files.appendingPathComponent("alterado")), Data([42]))
         try SecureFolderDisk.unmount(mount)

@@ -140,15 +140,6 @@ public final class FolderShortcuts {
 
     public func clearRecents() { store([], Self.recentsKey) }
 
-    /// Forgets the recent folders inside any of `roots` (a protected folder that was locked, say).
-    public func forgetRecents(inside roots: [URL]) {
-        let prefixes = roots.compactMap(Self.path)
-        guard !prefixes.isEmpty else { return }
-        let list = paths(Self.recentsKey)
-        let kept = list.filter { path in !prefixes.contains { path == $0 || path.hasPrefix($0 == "/" ? "/" : $0 + "/") } }
-        if kept.count != list.count { store(kept, Self.recentsKey) }
-    }
-
     /// Places that are never kept, whatever the application knows about them: anything inside a
     /// Trash (the home folder's, a volume's, iCloud Drive's) or inside a protected folder's package.
     nonisolated public static func isExcludedPlace(_ url: URL) -> Bool {
