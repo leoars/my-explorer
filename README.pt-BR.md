@@ -48,6 +48,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 
 - Barra de comandos com **Novo**, **Recortar**, **Copiar**, **Colar**, **Renomear**, **Compartilhar** e **Excluir**.
 - **Nova pasta** cria a pasta direto na lista, com o nome pronto para editar: Enter mantém o nome e Esc cancela a pasta.
+- **Novo** › Arquivo de texto, Imagem PNG, Imagem JPEG ou Arquivo Markdown cria o arquivo direto na lista, com o nome pronto para editar.
 - Itens recortados ficam esmaecidos até serem colados, como no Windows.
 - Copiar e mover com progresso, pausa e verificação. Se o nome já existir: substituir, mesclar pastas, manter ambos ou ignorar.
 - Cópias, movimentações e exclusões rodam ao mesmo tempo, como no Windows 11: uma linha para cada uma na janela de progresso, com **Pausar** e **Cancelar** próprios. Uma operação sobre itens que outra está usando espera a vez e começa sozinha.
@@ -60,7 +61,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Quando falta permissão para mover uma pasta para a Lixeira, o macOS pede a senha de administrador, como no Finder. Quando quem recusa é a privacidade do macOS (por exemplo, no iCloud Drive sem o Acesso Total ao Disco), o app explica e abre o ajuste.
 - **Compactar para ZIP** e **Extrair ZIP**.
 - Arrastar e soltar dentro do aplicativo, para outros aplicativos e a partir deles.
-- **Propriedades** com caminho e permissões; em um volume, capacidade total, usada e livre.
+- **Propriedades** com caminho e permissões; em um volume, capacidade total, usada e livre. As Propriedades abrem em uma janela própria, que pode ser movida.
 - **Propriedades** de vários itens: quantos são, o tipo e o tamanho total, contando o que há dentro das pastas.
 - **Bloqueado** e **Comentários** em Propriedades, como no Finder. Um item bloqueado pede confirmação antes de ir para a Lixeira.
 - **Abrir com**, com os aplicativos que abrem os arquivos selecionados, **Outro…** e a troca do aplicativo padrão para o tipo de arquivo.
@@ -100,11 +101,14 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Amazon S3: conectar um bucket, navegar, copiar entre o Mac e a nuvem, mover, criar pastas e excluir. As credenciais ficam nas Chaves do macOS.
 - Azure Blob Storage e Google Cloud Storage são experimentais.
 - Servidores SFTP, com entrada por senha ou por chave Ed25519 ou ECDSA sem senha e a chave do servidor conferida na primeira conexão: navegar, abrir, copiar e colar ou arrastar entre o Mac e o servidor, criar pastas, renomear e excluir. No servidor, a exclusão é definitiva.
+- Arquivos e pastas de uma nuvem ou de um servidor podem ser arrastados para o Finder e para outros aplicativos: o item é baixado onde for solto.
 
 ### Pastas protegidas
 
-- **Proteger pasta…** guarda uma pasta em um cofre cifrado com AES-256, aberto por senha.
-- Bloqueio automático ao bloquear a sessão, ao dormir e ao sair.
+- **Proteger pasta…** guarda uma pasta em um cofre cifrado com AES-256, aberto por senha. Depois de aberta, ela é uma pasta comum no próprio lugar, para o My Explorer e para os outros aplicativos.
+- Bloqueio automático ao bloquear a sessão, ao dormir e ao sair, e, se você quiser, depois de um tempo sem uso (Opções › Geral). Um botão na barra de status bloqueia a pasta em que você está.
+- **Abrir com Touch ID**, opcional para cada pasta.
+- Se outro aplicativo estiver com um arquivo da pasta aberto, o My Explorer avisa antes de bloquear.
 - Uma senha mestra opcional abre todas as pastas. Quem a esquecer pode criar outra e religar as pastas a ela com a senha de cada uma.
 
 ### Git

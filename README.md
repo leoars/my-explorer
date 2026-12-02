@@ -48,6 +48,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 
 - Command bar with **New**, **Cut**, **Copy**, **Paste**, **Rename**, **Share** and **Delete**.
 - **New folder** creates the folder right in the list, with its name ready to edit: Enter keeps the name and Esc cancels the folder.
+- **New** › Text File, PNG Image, JPEG Image or Markdown File creates the file right in the list, with its name ready to edit.
 - Cut items look dimmed until they are pasted, as in Windows.
 - Copy and move with progress, pause and verification. If the name already exists: replace, merge folders, keep both or skip.
 - Copies, moves and deletions run at the same time, as in Windows 11: one row each in the progress window, with its own **Pause** and **Cancel**. An operation on items another one is using waits its turn and starts by itself.
@@ -60,7 +61,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - When you lack permission to move a folder to the Trash, macOS asks for the administrator password, as in the Finder. When it is macOS privacy that refuses (for example in iCloud Drive without Full Disk Access), the app says so and opens the setting instead.
 - **Compress to ZIP** and **Extract ZIP**.
 - Drag and drop inside the app, to other apps and from them.
-- **Properties** with path and permissions; on a volume, total, used and free capacity.
+- **Properties** with path and permissions; on a volume, total, used and free capacity. Properties opens in a window of its own, which can be moved.
 - **Properties** of several items: how many, their kind and the total size, counting what is inside the folders.
 - **Locked** and **Comments** in Properties, as in the Finder. A locked item asks for confirmation before going to the Trash.
 - **Open With**, with the apps that open the selected files, **Other…** and changing the default app for the file type.
@@ -100,11 +101,14 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - Amazon S3: connect a bucket, browse, copy between the Mac and the cloud, move, create folders and delete. Credentials are kept in the macOS Keychain.
 - Azure Blob Storage and Google Cloud Storage are experimental.
 - SFTP servers, signing in with a password or with an Ed25519 or ECDSA key without a passphrase, and the server's key checked on the first connection: browse, open, copy and paste or drag between the Mac and the server, create folders, rename and delete. On the server, deleting is final.
+- Files and folders of a cloud or of a server can be dragged to the Finder and to other apps: the item is downloaded where it is dropped.
 
 ### Protected folders
 
-- **Protect folder…** keeps a folder in a vault encrypted with AES-256 and opened with a password.
-- Automatic locking when the session is locked, when the Mac sleeps and on quit.
+- **Protect folder…** keeps a folder in a vault encrypted with AES-256 and opened with a password. Once opened, it is an ordinary folder in its own place, for My Explorer and for the other apps.
+- Automatic locking when the session is locked, when the Mac sleeps and on quit, and optionally after a time without use (Options › General). A button in the status bar locks the folder you are in.
+- **Open with Touch ID**, optional for each folder.
+- If another app has a file of the folder open, My Explorer says so before locking.
 - An optional master password opens every folder. If you forget it, you can create another and bind the folders to it with each folder's own password.
 
 ### Git

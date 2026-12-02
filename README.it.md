@@ -48,6 +48,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 
 - Barra dei comandi con **Nuovo**, **Taglia**, **Copia**, **Incolla**, **Rinomina**, **Condividi** ed **Elimina**.
 - **Nuova cartella** crea la cartella direttamente nell’elenco, con il nome pronto da modificare: Invio mantiene il nome ed Esc annulla la cartella.
+- **Nuovo** › File di testo, Immagine PNG, Immagine JPEG o File Markdown crea il file direttamente nell’elenco, con il nome pronto da modificare.
 - Gli elementi tagliati appaiono attenuati finché non vengono incollati, come in Windows.
 - Copia e spostamento con avanzamento, pausa e verifica. Se il nome esiste già: sostituire, unire le cartelle, conservare entrambi o ignorare.
 - Copie, spostamenti ed eliminazioni avvengono contemporaneamente, come in Windows 11: una riga per ciascuno nella finestra di avanzamento, con **Pausa** e **Annulla** propri. Un’operazione su elementi che un’altra sta usando attende il proprio turno e parte da sola.
@@ -60,7 +61,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - Quando manca il permesso di spostare una cartella nel Cestino, macOS chiede la password di amministratore, come nel Finder. Quando è la privacy di macOS a rifiutare (per esempio in iCloud Drive senza accesso completo al disco), l’app lo spiega e apre l’impostazione.
 - **Comprimi in ZIP** ed **Estrai ZIP**.
 - Trascinamento all’interno dell’app, verso altre applicazioni e da esse.
-- **Proprietà** con percorso e permessi; su un volume, capacità totale, utilizzata e libera.
+- **Proprietà** con percorso e permessi; su un volume, capacità totale, utilizzata e libera. Le Proprietà si aprono in una finestra propria, che si può spostare.
 - **Proprietà** di più elementi: quanti sono, il tipo e la dimensione totale, contando il contenuto delle cartelle.
 - **Bloccato** e **Commenti** in Proprietà, come nel Finder. Un elemento bloccato chiede conferma prima di finire nel Cestino.
 - **Apri con**, con le app che aprono i file selezionati, **Altro…** e la modifica dell’app predefinita per il tipo di file.
@@ -100,11 +101,14 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - Amazon S3: collegare un bucket, sfogliare, copiare tra il Mac e il cloud, spostare, creare cartelle ed eliminare. Le credenziali restano nel Portachiavi di macOS.
 - Azure Blob Storage e Google Cloud Storage sono sperimentali.
 - Server SFTP, con accesso tramite password o con una chiave Ed25519 o ECDSA senza passphrase, e la chiave del server verificata alla prima connessione: sfogliare, aprire, copiare e incollare o trascinare tra il Mac e il server, creare cartelle, rinominare ed eliminare. Sul server l’eliminazione è definitiva.
+- I file e le cartelle di un cloud o di un server si possono trascinare nel Finder e in altre app: l’elemento viene scaricato dove viene rilasciato.
 
 ### Cartelle protette
 
-- **Proteggi cartella…** custodisce una cartella in una cassaforte cifrata con AES-256, che si apre con una password.
-- Blocco automatico quando la sessione viene bloccata, quando il Mac va in stop e all’uscita.
+- **Proteggi cartella…** custodisce una cartella in una cassaforte cifrata con AES-256, che si apre con una password. Una volta aperta, è una cartella normale al proprio posto, per My Explorer e per le altre app.
+- Blocco automatico quando la sessione viene bloccata, quando il Mac va in stop e all’uscita e, se vuoi, dopo un periodo di inutilizzo (Opzioni › Generali). Un pulsante nella barra di stato blocca la cartella in cui ti trovi.
+- **Apri con Touch ID**, facoltativo per ogni cartella.
+- Se un’altra app ha aperto un file della cartella, My Explorer lo segnala prima di bloccare.
 - Una password principale facoltativa apre tutte le cartelle. Se la dimentichi, puoi crearne un’altra e ricollegarvi le cartelle con la password di ciascuna.
 
 ### Git

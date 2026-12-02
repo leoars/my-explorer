@@ -48,6 +48,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 
 - Barre de commandes avec **Nouveau**, **Couper**, **Copier**, **Coller**, **Renommer**, **Partager** et **Supprimer**.
 - **Nouveau dossier** crée le dossier directement dans la liste, avec le nom prêt à être modifié : Entrée garde le nom et Échap annule le dossier.
+- **Nouveau** › Fichier texte, Image PNG, Image JPEG ou Fichier Markdown crée le fichier directement dans la liste, avec le nom prêt à être modifié.
 - Les éléments coupés apparaissent estompés jusqu’à ce qu’ils soient collés, comme dans Windows.
 - Copie et déplacement avec progression, pause et vérification. Si le nom existe déjà : remplacer, fusionner les dossiers, conserver les deux ou ignorer.
 - Les copies, déplacements et suppressions s’exécutent en même temps, comme dans Windows 11 : une ligne pour chacun dans la fenêtre de progression, avec ses propres boutons **Pause** et **Annuler**. Une opération sur des éléments qu’une autre utilise attend son tour et démarre seule.
@@ -60,7 +61,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Quand vous n’avez pas l’autorisation de placer un dossier dans la Corbeille, macOS demande le mot de passe administrateur, comme dans le Finder. Quand c’est la confidentialité de macOS qui refuse (par exemple dans iCloud Drive sans accès complet au disque), l’app l’explique et ouvre le réglage.
 - **Compresser en ZIP** et **Extraire le ZIP**.
 - Glisser-déposer dans l’application, vers d’autres applications et depuis celles-ci.
-- **Propriétés** avec le chemin et les autorisations ; pour un volume, capacité totale, utilisée et libre.
+- **Propriétés** avec le chemin et les autorisations ; pour un volume, capacité totale, utilisée et libre. Les Propriétés s’ouvrent dans leur propre fenêtre, qui peut être déplacée.
 - **Propriétés** de plusieurs éléments : leur nombre, leur type et la taille totale, en comptant le contenu des dossiers.
 - **Verrouillé** et **Commentaires** dans les Propriétés, comme dans le Finder. Un élément verrouillé demande une confirmation avant d’aller à la Corbeille.
 - **Ouvrir avec**, avec les apps qui ouvrent les fichiers sélectionnés, **Autre…** et le changement de l’app par défaut pour le type de fichier.
@@ -100,11 +101,14 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Amazon S3 : connecter un bucket, parcourir, copier entre le Mac et le cloud, déplacer, créer des dossiers et supprimer. Les identifiants sont conservés dans Trousseaux d’accès de macOS.
 - Azure Blob Storage et Google Cloud Storage sont expérimentaux.
 - Serveurs SFTP, avec connexion par mot de passe ou par clé Ed25519 ou ECDSA sans phrase secrète, et la clé du serveur vérifiée à la première connexion : parcourir, ouvrir, copier et coller ou faire glisser entre le Mac et le serveur, créer des dossiers, renommer et supprimer. Sur le serveur, la suppression est définitive.
+- Les fichiers et dossiers d’un nuage ou d’un serveur peuvent être glissés vers le Finder et vers d’autres applications : l’élément est téléchargé là où il est déposé.
 
 ### Dossiers protégés
 
-- **Protéger le dossier…** place un dossier dans un coffre chiffré en AES-256, ouvert par mot de passe.
-- Verrouillage automatique au verrouillage de la session, à la mise en veille et à la fermeture de l’application.
+- **Protéger le dossier…** place un dossier dans un coffre chiffré en AES-256, ouvert par mot de passe. Une fois ouvert, c’est un dossier ordinaire à son propre emplacement, pour My Explorer comme pour les autres applications.
+- Verrouillage automatique au verrouillage de la session, à la mise en veille et à la fermeture de l’application, et, si vous le souhaitez, après un temps sans utilisation (Options › Général). Un bouton dans la barre d’état verrouille le dossier dans lequel vous vous trouvez.
+- **Ouvrir avec Touch ID**, facultatif pour chaque dossier.
+- Si une autre application a un fichier du dossier ouvert, My Explorer le signale avant de verrouiller.
 - Un mot de passe principal facultatif ouvre tous les dossiers. Si vous l’oubliez, vous pouvez en créer un autre et y rattacher les dossiers avec le mot de passe de chacun.
 
 ### Git

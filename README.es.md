@@ -48,6 +48,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 
 - Barra de comandos con **Nuevo**, **Cortar**, **Copiar**, **Pegar**, **Cambiar nombre**, **Compartir** y **Eliminar**.
 - **Nueva carpeta** crea la carpeta directamente en la lista, con el nombre listo para editar: Intro mantiene el nombre y Esc cancela la carpeta.
+- **Nuevo** › Archivo de texto, Imagen PNG, Imagen JPEG o Archivo Markdown crea el archivo directamente en la lista, con el nombre listo para editar.
 - Los elementos cortados se ven atenuados hasta que se pegan, como en Windows.
 - Copiar y mover con progreso, pausa y verificación. Si el nombre ya existe: reemplazar, combinar carpetas, conservar ambos u omitir.
 - Las copias, los traslados y las eliminaciones se ejecutan a la vez, como en Windows 11: una fila para cada uno en la ventana de progreso, con su propio **Pausar** y **Cancelar**. Una operación sobre elementos que otra está usando espera su turno y empieza sola.
@@ -60,7 +61,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Cuando falta permiso para mover una carpeta a la Papelera, macOS pide la contraseña de administrador, como en el Finder. Cuando quien lo impide es la privacidad de macOS (por ejemplo, en iCloud Drive sin acceso total al disco), la app lo explica y abre el ajuste.
 - **Comprimir en ZIP** y **Extraer ZIP**.
 - Arrastrar y soltar dentro de la aplicación, hacia otras aplicaciones y desde ellas.
-- **Propiedades** con ruta y permisos; en un volumen, capacidad total, usada y libre.
+- **Propiedades** con ruta y permisos; en un volumen, capacidad total, usada y libre. Propiedades se abre en una ventana propia, que se puede mover.
 - **Propiedades** de varios elementos: cuántos son, su tipo y el tamaño total, contando lo que hay dentro de las carpetas.
 - **Bloqueado** y **Comentarios** en Propiedades, como en el Finder. Un elemento bloqueado pide confirmación antes de ir a la Papelera.
 - **Abrir con**, con las apps que abren los archivos seleccionados, **Otra…** y el cambio de la app predeterminada para el tipo de archivo.
@@ -100,11 +101,14 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Amazon S3: conectar un bucket, navegar, copiar entre el Mac y la nube, mover, crear carpetas y eliminar. Las credenciales se guardan en Llaveros de macOS.
 - Azure Blob Storage y Google Cloud Storage son experimentales.
 - Servidores SFTP, con inicio de sesión por contraseña o por clave Ed25519 o ECDSA sin frase de contraseña, y la clave del servidor comprobada en la primera conexión: navegar, abrir, copiar y pegar o arrastrar entre el Mac y el servidor, crear carpetas, cambiar el nombre y eliminar. En el servidor, la eliminación es definitiva.
+- Los archivos y carpetas de una nube o de un servidor se pueden arrastrar al Finder y a otras aplicaciones: el elemento se descarga donde se suelta.
 
 ### Carpetas protegidas
 
-- **Proteger carpeta…** guarda una carpeta en una bóveda cifrada con AES-256 que se abre con contraseña.
-- Bloqueo automático al bloquear la sesión, al entrar en reposo y al salir.
+- **Proteger carpeta…** guarda una carpeta en una bóveda cifrada con AES-256 que se abre con contraseña. Una vez abierta, es una carpeta normal en su propio lugar, para My Explorer y para las demás aplicaciones.
+- Bloqueo automático al bloquear la sesión, al entrar en reposo y al salir, y, si quieres, tras un tiempo sin uso (Opciones › General). Un botón en la barra de estado bloquea la carpeta en la que estás.
+- **Abrir con Touch ID**, opcional para cada carpeta.
+- Si otra aplicación tiene abierto un archivo de la carpeta, My Explorer avisa antes de bloquear.
 - Una contraseña maestra opcional abre todas las carpetas. Si la olvidas, puedes crear otra y vincular las carpetas a ella con la contraseña de cada una.
 
 ### Git

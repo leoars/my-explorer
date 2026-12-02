@@ -48,6 +48,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 
 - Befehlsleiste mit **Neu**, **Ausschneiden**, **Kopieren**, **Einfügen**, **Umbenennen**, **Teilen** und **Löschen**.
 - **Neuer Ordner** legt den Ordner direkt in der Liste an, mit bearbeitbarem Namen: Eingabe behält den Namen, Esc verwirft den Ordner.
+- **Neu** › Textdatei, PNG-Bild, JPEG-Bild oder Markdown-Datei legt die Datei direkt in der Liste an, mit bearbeitbarem Namen.
 - Ausgeschnittene Objekte erscheinen abgeblendet, bis sie eingefügt werden, wie in Windows.
 - Kopieren und Bewegen mit Fortschritt, Pause und Überprüfung. Wenn der Name bereits vorhanden ist: ersetzen, Ordner zusammenführen, beide behalten oder überspringen.
 - Kopier-, Verschiebe- und Löschvorgänge laufen gleichzeitig, wie in Windows 11: je eine Zeile im Fortschrittsfenster, mit eigenem **Anhalten** und **Abbrechen**. Ein Vorgang an Objekten, die ein anderer gerade verwendet, wartet und startet von selbst.
@@ -60,7 +61,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Fehlt die Berechtigung, einen Ordner in den Papierkorb zu legen, fragt macOS nach dem Administratorpasswort, wie im Finder. Verweigert der Datenschutz von macOS (etwa in iCloud Drive ohne Festplattenvollzugriff), erklärt die App das und öffnet die Einstellung.
 - **Als ZIP komprimieren** und **ZIP entpacken**.
 - Drag & Drop innerhalb der App, in andere Apps und aus ihnen heraus.
-- **Eigenschaften** mit Pfad und Zugriffsrechten; bei einem Volume gesamte, belegte und freie Kapazität.
+- **Eigenschaften** mit Pfad und Zugriffsrechten; bei einem Volume gesamte, belegte und freie Kapazität. Die Eigenschaften öffnen sich in einem eigenen Fenster, das sich verschieben lässt.
 - **Eigenschaften** mehrerer Objekte: Anzahl, Art und Gesamtgröße, einschließlich des Ordnerinhalts.
 - **Geschützt** und **Kommentare** in den Eigenschaften, wie im Finder. Ein geschütztes Objekt fragt nach einer Bestätigung, bevor es in den Papierkorb kommt.
 - **Öffnen mit**, mit den Apps, die die ausgewählten Dateien öffnen, **Andere …** und dem Wechsel der Standard-App für den Dateityp.
@@ -100,11 +101,14 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Amazon S3: einen Bucket verbinden, durchsuchen, zwischen Mac und Cloud kopieren, bewegen, Ordner anlegen und löschen. Die Zugangsdaten liegen im Schlüsselbund von macOS.
 - Azure Blob Storage und Google Cloud Storage sind experimentell.
 - SFTP-Server, mit Anmeldung per Passwort oder per Ed25519- oder ECDSA-Schlüssel ohne Passphrase, wobei der Schlüssel des Servers bei der ersten Verbindung geprüft wird: durchsuchen, öffnen, zwischen Mac und Server kopieren und einsetzen oder ziehen, Ordner anlegen, umbenennen und löschen. Auf dem Server ist das Löschen endgültig.
+- Dateien und Ordner aus einer Cloud oder von einem Server lassen sich in den Finder und in andere Apps ziehen: Das Objekt wird dort geladen, wo es abgelegt wird.
 
 ### Geschützte Ordner
 
-- **Ordner schützen…** legt einen Ordner in einem mit AES-256 verschlüsselten Tresor ab, der sich mit einem Passwort öffnen lässt.
-- Automatische Sperre beim Sperren der Sitzung, beim Ruhezustand und beim Beenden.
+- **Ordner schützen…** legt einen Ordner in einem mit AES-256 verschlüsselten Tresor ab, der sich mit einem Passwort öffnen lässt. Geöffnet ist er ein gewöhnlicher Ordner an seinem eigenen Ort, für My Explorer und für die anderen Apps.
+- Automatische Sperre beim Sperren der Sitzung, beim Ruhezustand und beim Beenden sowie auf Wunsch nach einer Zeit ohne Nutzung (Optionen › Allgemein). Eine Taste in der Statusleiste sperrt den Ordner, in dem du dich befindest.
+- **Mit Touch ID öffnen**, für jeden Ordner wählbar.
+- Wenn eine andere App eine Datei des Ordners geöffnet hat, weist My Explorer vor dem Sperren darauf hin.
 - Ein optionales Masterpasswort öffnet alle Ordner. Wenn du es vergisst, kannst du ein neues anlegen und die Ordner mit ihrem jeweiligen Passwort daran binden.
 
 ### Git
