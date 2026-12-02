@@ -129,7 +129,8 @@ def main():
             tools = mcp([initialize, initialized, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}], configured=False)
             assert tools[0]["result"]["protocolVersion"] == "2025-11-25"
             catalog = tools[1]["result"]["tools"]
-            assert len(catalog) == 18 and all(t["inputSchema"]["type"] == "object" for t in catalog)
+            # 18 file and cloud tools, plus the 6 of OCR (files_ocr, files_ocr_pdf, files_ocr_pdf_batch, ocr_*).
+            assert len(catalog) == 24 and all(t["inputSchema"]["type"] == "object" for t in catalog)
             assert not any("grant" in t["name"] for t in catalog)
             call = {"jsonrpc": "2.0", "id": "call", "method": "tools/call", "params": {"name": "locations_list", "arguments": {"url": "file:///tmp"}}}
             result = mcp([initialize, initialized, call])[-1]["result"]
@@ -175,7 +176,57 @@ def main():
         assert not failures, failures
         unavailable = run(["capabilities"])
         assert unavailable.returncode != 0 and b"unavailable" in unavailable.stderr
-        print("Automation smoke passed: 18 CLI methods, MCP lifecycle/schema/errors, credentials, bounds, notifications, and socket timeout; no cloud access.")
+        long_socket_path(executable, root, token)
+        print("Automation smoke passed: 18 CLI methods, MCP lifecycle/schema/errors, credentials, bounds, notifications, socket timeout and a socket path over 104 bytes; no cloud access.")
+
+
+def long_socket_path(executable, root, token):
+    """A socket path longer than sun_path (a long account name in the app group): the broker binds
+    relative to its folder and the CLI connects the same way."""
+    folder = root
+    while len(str(folder).encode()) < 130:
+        folder = folder / ("l" * 20)
+    folder.mkdir(parents=True, mode=0o700)
+    path = folder / "direct.sock"
+    assert len(str(path).encode()) > 104
+    config = root / "long-config.json"
+    config.write_text(json.dumps({"socketPath": str(path), "clientID": "smoke-client", "tokenFile": str(token)}))
+    listener = socket.socket(socket.AF_UNIX)
+    previous = os.getcwd()
+    os.chdir(folder)
+    try:
+        listener.bind("direct.sock")
+    finally:
+        os.chdir(previous)
+    listener.listen(1)
+    listener.settimeout(10)
+    received = []
+
+    def answer():
+        connection, _ = listener.accept()
+        with connection:
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            received.append(json.loads(data))
+            connection.sendall(b'{"ok":true,"result":{"long":true}}\n')
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run([executable, "--config", str(config), "capabilities"], input=b"", capture_output=True, timeout=10)
+        thread.join(timeout=5)
+    finally:
+        listener.close()
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["result"] == {"long": True}
+    assert received and received[0]["token"] == "smoke-private-token"
+    over = root / "over-config.json"
+    over.write_text(json.dumps({"socketPath": str(folder / ("n" * 110)), "clientID": "smoke-client", "tokenFile": str(token)}))
+    refused = subprocess.run([executable, "--config", str(over), "capabilities"], input=b"", capture_output=True, timeout=10)
+    assert refused.returncode != 0 and b"Invalid configuration" in refused.stderr
 
 
 if __name__ == "__main__":

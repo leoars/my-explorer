@@ -179,6 +179,8 @@ public actor AutomationService {
             let name = try string(args, "name"), bucket = try string(args, "bucket")
             guard name.count <= 120, bucket.count <= 255 else { throw AutomationError.invalidArguments }
             let connection = CloudConnection(name: name, provider: provider, bucket: bucket, region: args["region"]?.stringValue, account: args["account"]?.stringValue)
+            // SFTP needs the server's key looked at by the person: not through automation.
+            if provider == .sftp { throw AutomationError.invalidArguments }
             if provider == .s3 && (connection.region?.isEmpty != false) { throw AutomationError.invalidArguments }
             if provider == .azure && (connection.account?.isEmpty != false) { throw AutomationError.invalidArguments }
             let plan = ConnectionPlan(id: UUID(), clientID: id, connection: connection, expires: Date().addingTimeInterval(900))

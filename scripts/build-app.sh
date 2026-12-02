@@ -90,15 +90,18 @@ if [[ "${#requested_architectures[@]}" -gt 0 ]]; then
     /usr/bin/lipo "$staged_app/Contents/MacOS/myexplorer-cli" -verify_arch "$architecture"
   done
 fi
-# A Developer ID build is meant for notarization: hardened runtime, a secure timestamp and the
-# one entitlement the runtime needs for Image Capture. Other identities keep the local settings.
+# A Developer ID build is meant for notarization: hardened runtime, a secure timestamp, the
+# entitlement the runtime needs for Image Capture and the app group the automation socket lives
+# in (app and helper). Other identities keep the local settings, and automation stays in /tmp.
 sign_options=(--timestamp=none)
 app_entitlements=()
+helper_entitlements=()
 if [[ "$signing_identity" == "Developer ID Application:"* ]]; then
   sign_options=(--options runtime --timestamp)
   app_entitlements=(--entitlements Resources/MyExplorer.entitlements)
+  helper_entitlements=(--entitlements Resources/myexplorer-cli.entitlements)
 fi
-codesign --force --sign "$signing_identity" --identifier "$bundle_identifier.cli" "${sign_options[@]}" "$staged_app/Contents/MacOS/myexplorer-cli"
+codesign --force --sign "$signing_identity" --identifier "$bundle_identifier.cli" "${sign_options[@]}" ${helper_entitlements[@]+"${helper_entitlements[@]}"} "$staged_app/Contents/MacOS/myexplorer-cli"
 cp Resources/Info.plist "$staged_app/Contents/Info.plist"
 for strings in Resources/*.lproj/InfoPlist.strings; do
   locale_dir="$(basename "$(dirname "$strings")")"

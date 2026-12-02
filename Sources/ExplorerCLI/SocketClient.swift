@@ -30,7 +30,8 @@ struct CLIConfiguration: Decodable {
         guard let path = path ?? ProcessInfo.processInfo.environment["MYEXPLORER_CONFIG"], path.hasPrefix("/"),
               let data = try? readConfiguration(path),
               let config = try? JSONDecoder().decode(Self.self, from: data),
-              config.socketPath.hasPrefix("/"), !config.socketPath.utf8.contains(0), config.socketPath.utf8.count < 104,
+              config.socketPath.hasPrefix("/"), !config.socketPath.utf8.contains(0), config.socketPath.utf8.count < 1024,
+              URL(fileURLWithPath: config.socketPath).lastPathComponent.utf8.count < UnixSocketAddress.capacity,
               config.tokenFile.hasPrefix("/"), !config.tokenFile.utf8.contains(0),
               !config.clientID.isEmpty, config.clientID.utf8.count <= 256 else { throw CLIError.invalidConfiguration }
         return config
@@ -88,13 +89,8 @@ struct SocketClient {
                 return
             }
         }
-        var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        let bytes = Array(configuration.socketPath.utf8) + [0]
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-        let connected = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
+        // Relative to the socket's folder when the path is over the 104 bytes of sun_path.
+        let connected = UnixSocketAddress.with(path: configuration.socketPath) { Darwin.connect(fd, $0, $1) }
         if connected != 0 {
             guard errno == EINPROGRESS else { throw CLIError.unavailable }
             try ready(Int16(POLLOUT))

@@ -65,8 +65,12 @@ final class FileCommands: NSObject, NSWindowDelegate {
         FileClipboard.readURLs(from: pasteboard)
     }
     func canCut(_ entries: [FileEntry]) -> Bool {
-        guard !shuttingDown, let first = entries.first else { return false }
+        guard !shuttingDown, let first = entries.first, CloudAccounts.shared.allows(entries.map(\.url), [.download, .rename]) else { return false }
         if first.url.isFileURL { return entries.allSatisfy { $0.url.isFileURL } }
+        // On an SFTP server: items of one connection, moved within it by renaming.
+        if let id = SFTPBrowsing.connection(of: first.url) {
+            return entries.allSatisfy { SFTPBrowsing.connection(of: $0.url) == id && RemoteLocation.parse($0.url)?.key.isEmpty == false }
+        }
         guard let location = RemoteLocation.parse(first.url),
               CloudAccounts.shared.connections.contains(where: { $0.id == location.connectionID && $0.provider == .s3 }) else { return false }
         return entries.allSatisfy { entry in
@@ -84,7 +88,21 @@ final class FileCommands: NSObject, NSWindowDelegate {
         return canTransfer(urls, to: directory, move: isCut(urls))
     }
     func canTransfer(_ urls: [URL], to directory: URL, move: Bool) -> Bool {
-        guard !shuttingDown, !urls.isEmpty else { return false }
+        guard !shuttingDown, !urls.isEmpty, CloudAccounts.shared.allows([directory], .upload),
+              CloudAccounts.shared.allows(urls, .download) else { return false }
+        // SFTP: copies between this Mac and a server, moves only within one connection (as renames).
+        let server = SFTPBrowsing.connection(of: directory)
+        if server != nil || urls.contains(where: { SFTPBrowsing.isSFTP($0) }) {
+            if move {
+                guard let server, let target = RemoteLocation.parse(directory) else { return false }
+                return urls.allSatisfy { url in
+                    guard SFTPBrowsing.connection(of: url) == server, let source = RemoteLocation.parse(url), !source.key.isEmpty else { return false }
+                    return !target.key.hasPrefix(source.key.hasSuffix("/") ? source.key : source.key + "/") && target.key != source.key
+                }
+            }
+            if server != nil { return urls.allSatisfy(\.isFileURL) }
+            return directory.isFileURL && urls.allSatisfy { SFTPBrowsing.isSFTP($0) }
+        }
         if move {
             if directory.isFileURL { return urls.allSatisfy(\.isFileURL) }
             guard let target = RemoteLocation.parse(directory),
@@ -96,7 +114,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
     }
     @discardableResult
     func copy(_ entries: [FileEntry], cut: Bool) -> Task<Void, Never>? {
-        guard !shuttingDown, !entries.isEmpty, !cut || canCut(entries) else { return nil }
+        guard !shuttingDown, !entries.isEmpty, !cut || canCut(entries),
+              CloudAccounts.shared.allows(entries.map(\.url), .download) else { return nil }
         clipboardTask?.cancel()
         pendingPaste?.cancel(); pendingPaste = nil
         copyGeneration += 1
@@ -135,11 +154,60 @@ final class FileCommands: NSObject, NSWindowDelegate {
         let moving = move || isCut(urls)
         transfer(urls, to: directory, move: moving, consumesClipboard: true)
     }
+    /// Duplicate: each item copied into its own folder, numbered ("name (2)"); the copies end
+    /// selected, as after a paste, and Undo takes them back.
+    func duplicate(_ entries: [FileEntry]) {
+        let urls = entries.map(\.url).filter(\.isFileURL)
+        guard !shuttingDown, !urls.isEmpty else { return }
+        // The selection may come from a search: every item goes back into its own folder.
+        let groups = Dictionary(grouping: urls) { $0.deletingLastPathComponent() }
+        run("command.duplicate", control: LocalTransferControl()) { job in
+            var copies: [URL] = []
+            for (parent, items) in groups {
+                copies += try await Self.files.transferLocal(items, to: parent, move: false,
+                    resolveConflict: { conflict in await self.resolveConflict(conflict, job: job) },
+                    progress: { progress in Task { @MainActor in self.updateProgress(progress, job: job) } }, control: job.control!)
+            }
+            return copies
+        }
+    }
+    /// Make Shortcut: an alias next to each item ("name - Shortcut.ext"). A failure halfway leaves the
+    /// shortcuts already made, and the folders are read again so that they show.
+    func makeAliases(_ entries: [FileEntry]) {
+        let urls = entries.map(\.url).filter(\.isFileURL)
+        guard !shuttingDown, !urls.isEmpty else { return }
+        let format = L10n.text("alias.name_format")
+        let folders = Set(urls.map { $0.deletingLastPathComponent().explorerIdentity })
+        run("command.make_alias", refreshing: folders) { _ in try await Self.files.makeAliases(urls, format: format) }
+    }
     /// Starts the transfer; false when it cannot be made from here.
     @discardableResult
     func transfer(_ urls: [URL], to directory: URL, move: Bool, consumesClipboard: Bool = false) -> Bool {
         guard canTransfer(urls, to: directory, move: move) else { return false }
         let clipboardCount = pasteboard.changeCount
+        if SFTPBrowsing.isSFTP(directory) || urls.contains(where: { SFTPBrowsing.isSFTP($0) }) {
+            let affected = Set((urls.map(\.explorerParent) + [directory]).map(\.explorerIdentity))
+            if move {
+                return run("operation.move", refreshing: affected) { job in
+                    let moved = try await Self.files.guarded(writing: urls + [directory]) {
+                        try await SFTPBrowsing.transfers.move(urls, to: directory, resolveConflict: { conflict in
+                            await self.resolveConflict(conflict, job: job)
+                        })
+                    }
+                    if consumesClipboard { await self.finishMovedClipboard(urls, move: true, changeCount: clipboardCount, remaining: []) }
+                    return moved
+                } != nil
+            }
+            return run("cloud.transfer.title", refreshing: [directory.explorerIdentity]) { job in
+                try await Self.files.guarded(reading: urls, writing: [directory]) {
+                    try await SFTPBrowsing.transfers.copy(urls, to: directory, resolveConflict: { conflict in
+                        await self.resolveConflict(conflict, job: job)
+                    }, progress: { progress in
+                        Task { @MainActor in self.updateProgress(progress, job: job) }
+                    })
+                }
+            } != nil
+        }
         if directory.isFileURL && urls.allSatisfy(\.isFileURL) {
             return run(move ? "operation.move" : "command.paste_files", control: LocalTransferControl()) { job in
                 do {
@@ -209,10 +277,68 @@ final class FileCommands: NSObject, NSWindowDelegate {
     func undo() {
         guard !shuttingDown, !isBusy, undoKind != nil else { return }
         run("command.undo_files", refreshingResultParents: true, control: LocalTransferControl()) { job in
-            try await Self.files.undoLocal(resolveTrashConflict: { await self.resolveConflict($0, restoring: true, job: job) }, progress: { progress in
+            let restored = try await Self.files.undoLocal(resolveTrashConflict: { await self.resolveConflict($0, restoring: true, job: job) }, progress: { progress in
                 Task { @MainActor in self.updateProgress(progress, job: job) }
             }, control: job.control!)
+            // What was unlocked to go to the Trash comes back locked, as it was: only the same item
+            // (moving to the Trash and back is a rename, so its inode and device stay).
+            var back: [UnlockedItem] = []
+            for url in restored {
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { continue }
+                let item = UnlockedItem(url: url, inode: info.st_ino, device: info.st_dev)
+                let known = await MainActor.run { () -> Bool in
+                    guard let key = self.lockedBeforeTrash.first(where: { $0.value.inode == item.inode && $0.value.device == item.device })?.key else { return false }
+                    self.lockedBeforeTrash.removeValue(forKey: key)
+                    return true
+                }
+                if known { back.append(item) }
+            }
+            _ = await Self.relockRemaining(back)
+            return restored
         }
+    }
+    /// Items unlocked to go to the Trash, by their path there, until an Undo brings them back
+    /// (this session; emptied when nothing is left to undo).
+    private var lockedBeforeTrash: [String: UnlockedItem] = [:]
+    struct UnlockedItem: Sendable { let url: URL; let inode: UInt64; let device: Int32 }
+    /// For the smoke test: the plan made after the unlock stops, as a cancel would.
+    nonisolated(unsafe) static var stopAfterUnlockForSmoke = false
+
+    /// Locks again each item still where it was, the same item and unlocked; returns the others
+    /// (gone, as to the Trash). Not cancelled with the operation, so a cancel or a quit leaves
+    /// nothing unlocked that the person did not ask for.
+    private nonisolated static func relockRemaining(_ items: [UnlockedItem]) async -> [UnlockedItem] {
+        guard !items.isEmpty else { return [] }
+        return await Task.detached(priority: .userInitiated) { () -> [UnlockedItem] in
+            var gone: [UnlockedItem] = []
+            for item in items {
+                var info = stat()
+                guard lstat(item.url.path, &info) == 0, info.st_ino == item.inode, info.st_dev == item.device else { gone.append(item); continue }
+                guard info.st_flags & UInt32(UF_IMMUTABLE) == 0 else { continue }
+                try? await files.setFinderFields(item.url, locked: true, comment: nil, inode: item.inode, device: item.device)
+            }
+            return gone
+        }.value
+    }
+    /// After the Trash, whatever the outcome: what stayed is locked again, what went is kept for Undo.
+    private nonisolated func settleUnlocked(_ items: [UnlockedItem]) async {
+        let gone = await Self.relockRemaining(items)
+        guard !gone.isEmpty else { return }
+        await MainActor.run { for item in gone { self.lockedBeforeTrash[item.url.explorerIdentity] = item } }
+    }
+
+    /// "“x” is locked. Move it to the Trash anyway?", as the Finder asks.
+    private func confirmLockedTrash(_ locked: [URL], job: FileJob) async -> Bool {
+        guard !shuttingDown, !Task.isCancelled else { return false }
+        let alert = NSAlert(); alert.alertStyle = .warning
+        let language = L10n.current
+        alert.messageText = locked.count == 1 ? L10n.format("deletion.locked.one", locked[0].lastPathComponent)
+            : language.text("deletion.locked.other", language.number(locked.count))
+        alert.informativeText = L10n.text("deletion.locked.detail")
+        alert.addButton(withTitle: L10n.text("deletion.locked.continue"))
+        alert.addButton(withTitle: L10n.text("deletion.locked.stop"))
+        return await ask(alert, job: job) == .alertFirstButtonReturn
     }
     func resumeAfterCancelledQuit() { shuttingDown = false }
 
@@ -239,12 +365,24 @@ final class FileCommands: NSObject, NSWindowDelegate {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let destination = directory.appendingPathComponent(entry.name)
             do {
-                let client = try await CloudAccounts.shared.client(id: location.connectionID)
-                _ = try await client.download(key: location.key, to: destination, progress: { progress in
-                    Task { @MainActor in self.updateBytes(progress, name: entry.name, job: job) }
-                })
+                if await SFTPBrowsing.isSFTP(entry.url) {
+                    try await SFTPBrowsing.download(entry.url, to: destination) { done, total in
+                        Task { @MainActor in
+                            self.updateBytes(CloudTransferProgress(completedBytes: done, totalBytes: total), name: entry.name, job: job)
+                        }
+                    }
+                } else {
+                    let client = try await CloudAccounts.shared.client(id: location.connectionID)
+                    _ = try await client.download(key: location.key, to: destination, progress: { progress in
+                        Task { @MainActor in self.updateBytes(progress, name: entry.name, job: job) }
+                    })
+                }
                 try Task.checkCancellation()
-                await MainActor.run { if !self.shuttingDown { _ = NSWorkspace.shared.open(destination) } }
+                await MainActor.run {
+                    guard !self.shuttingDown else { return }
+                    if let opened = self.openedCopyForSmoke { opened(destination); return }
+                    _ = NSWorkspace.shared.open(destination)
+                }
                 return []
             } catch {
                 try? FileManager.default.removeItem(at: directory)
@@ -253,16 +391,45 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
     }
     func rename(_ entry: FileEntry) {
-        guard !shuttingDown, entry.url.isFileURL else { return }
+        guard !shuttingDown, entry.url.isFileURL || SFTPBrowsing.isSFTP(entry.url) else { return }
         askName(title: "command.rename", initial: entry.name) { name in
             self.rename(entry, to: name)
         }
+    }
+    /// Several items of one folder: the batch rename sheet, then the renames in two steps.
+    func renameBatch(_ entries: [FileEntry]) {
+        guard !shuttingDown, let window = owner?.window, let folder = entries.first?.url.deletingLastPathComponent(),
+              entries.allSatisfy({ $0.url.isFileURL }) else { return }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let dialog = BatchRenameDialog(sources: entries.map(\.url), names: names)
+        batchRenameDialog = dialog
+        dialog.begin(on: window) { plan in self.renameBatch(plan) }
+    }
+    /// The open sheet, for the graphical tests.
+    private(set) var batchRenameDialog: BatchRenameDialog?
+    func renameBatch(_ plan: BatchRenamePlan) {
+        guard !shuttingDown, plan.canRun, let folder = plan.changes.first?.source.deletingLastPathComponent() else { return }
+        run("command.rename", refreshing: [folder.explorerIdentity]) { _ in try await Self.files.renameBatch(plan) }
     }
     func rename(_ entry: FileEntry, to name: String) {
         guard !shuttingDown else { return }
         // The new name shows at once, before the file system answers; a rename that fails puts
         // the old one back.
         let shown = owner?.showRename(of: entry, as: name) == true
+        if SFTPBrowsing.isSFTP(entry.url) {
+            // On the server: a name in use is a conflict, never replaced.
+            run("command.rename", refreshing: [entry.url.explorerParent.explorerIdentity]) { job in
+                do {
+                    let url = try await Self.files.guarded(writing: [entry.url]) { try await SFTPBrowsing.transfers.rename(entry.url, to: name) }
+                    await MainActor.run { if !shown { job.owner?.itemRenamed(entry, to: url.lastPathComponent) } }
+                    return [url]
+                } catch {
+                    if shown { await MainActor.run { job.owner?.itemRenamed(entry.renamed(to: name), to: entry.name) } }
+                    throw error
+                }
+            }
+            return
+        }
         run("command.rename") { job in
             do {
                 let url = try await Self.files.rename(entry.url, to: name)
@@ -280,8 +447,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
     func canCreateFolder(in directory: URL) -> Bool {
         guard !shuttingDown else { return false }
         if directory.isFileURL { return true }
-        guard let location = RemoteLocation.parse(directory) else { return false }
-        return CloudAccounts.shared.connections.contains { $0.id == location.connectionID && $0.provider == .s3 }
+        guard let location = RemoteLocation.parse(directory), CloudAccounts.shared.allows([directory], .makeFolder) else { return false }
+        return CloudAccounts.shared.connections.contains { $0.id == location.connectionID && [.s3, .sftp].contains($0.provider) }
     }
 
     func newFolder(in directory: URL) {
@@ -289,6 +456,16 @@ final class FileCommands: NSObject, NSWindowDelegate {
         // On this Mac, as in Windows: the folder is made at once with the first free default name
         // ("New folder", "New folder (2)", ...), and the window selects it with its name open for
         // editing. A cloud folder cannot be renamed afterwards, so its name is asked first.
+        if SFTPBrowsing.isSFTP(directory) {
+            // On a server too, made at once and renamed in the row, as on this Mac.
+            let base = L10n.text("folder.default")
+            run("command.new_folder", refreshing: [directory.explorerIdentity]) { job in
+                let url = try await Self.files.guarded(writing: [directory]) { try await SFTPBrowsing.transfers.makeFolder(in: directory, named: base) }
+                await MainActor.run { job.owner?.folderCreated(url) }
+                return [url]
+            }
+            return
+        }
         guard !directory.isFileURL else {
             let base = L10n.text("folder.default")
             run("command.new_folder") { job in
@@ -306,6 +483,21 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// Escape while naming the folder New Folder made cancels the creation: the folder goes away
     /// while it is still empty, and otherwise stays as it is, without an error.
     func discardNewFolder(_ url: URL) {
+        if !shuttingDown, SFTPBrowsing.isSFTP(url) {
+            // Escape: the folder goes, only while still empty (a folder with something in it stays).
+            run("command.new_folder", refreshing: [url.explorerParent.explorerIdentity]) { _ in
+                try await Self.files.guarded(writing: [url]) {
+                    guard let location = RemoteLocation.parse(url) else { return }
+                    try await SFTPBrowsing.sessions.write(location.connectionID, interactive: true) { session in
+                        let path = try SFTPPaths.absolute(key: location.key, root: session.root)
+                        guard try await session.fileSystem.list(path).isEmpty else { return }
+                        try await session.fileSystem.delete(path, recursive: false)
+                    }
+                }
+                return []
+            }
+            return
+        }
         guard !shuttingDown, url.isFileURL else { return }
         run("command.new_folder", refreshing: [url.explorerParent.explorerIdentity]) { _ in
             try await Self.files.removeNewFolder(url)
@@ -322,45 +514,87 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
     }
     func trash(_ entries: [FileEntry]) {
-        guard !shuttingDown, !entries.isEmpty else { return }
+        guard !shuttingDown, !entries.isEmpty, CloudAccounts.shared.allows(entries.map(\.url), .delete) else { return }
+        if entries.contains(where: { SFTPBrowsing.isSFTP($0.url) }) { deleteOnServer(entries); return }
         run("command.delete") { job in
-            let plan = try await AppAutomation.deletion.plan(sources: entries.map(\.url), recursive: true, entryLimit: Self.deletionLimit)
+            var plan = try await AppAutomation.deletion.plan(sources: entries.map(\.url), recursive: true, entryLimit: Self.deletionLimit)
             let throttle = ProgressThrottle(interval: 0.05)
             guard await self.confirmDeletion(count: plan.itemCount, job: job) else { await AppAutomation.deletion.discard(planID: plan.id); throw CancellationError() }
-            do {
-                _ = try await Self.files.executeDeletion(planID: plan.id, using: AppAutomation.deletion, recordUndo: true,
-                    // At most 20 updates a second: smooth to watch, while one hop to the main thread per
-                    // item would slow a large deletion.
-                    progress: { completed, total in
-                        guard throttle.due(final: completed == total) else { return }
-                        await MainActor.run { self.updateCount(completed, of: total, job: job) }
-                    },
-                    authorizationCheck: { _ in !Task.isCancelled })
-            } catch let failure as StorageDeletionFailure where failure.reason == .permissionDenied {
-                #if APP_STORE
-                throw failure
-                #else
-                // As the Finder: what this user may not move goes after the administrator's password.
-                let remaining = entries.map(\.url).filter { $0.isFileURL && (try? $0.checkResourceIsReachable()) == true }
-                let outcome = await MainActor.run { AdministratorTrash.move(remaining) }
-                switch outcome {
-                case .moved(let moved):
-                    let gone = Set(entries.filter { !remaining.contains($0.url) || moved.contains($0.url) }.map(\.id))
-                    await MainActor.run { job.owner?.itemsRemoved(gone) }
-                    if moved.count < remaining.count { throw StorageDeletionFailure(.permissionDenied, completed: moved) }
-                    return []
-                case .cancelled:
-                    let gone = Set(entries.filter { !remaining.contains($0.url) }.map(\.id))
-                    await MainActor.run { job.owner?.itemsRemoved(gone) }
-                    throw CancellationError()
-                case .failed: throw failure
-                }
-                #endif
+            // Items the person locked (as in the Finder) are asked about, after the confirmation;
+            // a folder with a locked item inside goes as it is. Stop changes nothing.
+            let urls = entries.map(\.url).filter(\.isFileURL)
+            let locked = await Task.detached { urls.filter(FinderMetadata.isLockedOnlyByPerson) }.value
+            var unlocked: [UnlockedItem] = []
+            if !locked.isEmpty {
+                guard await self.confirmLockedTrash(locked, job: job) else { await AppAutomation.deletion.discard(planID: plan.id); throw CancellationError() }
+                await AppAutomation.deletion.discard(planID: plan.id)
+                do {
+                    // All or none: if one cannot be unlocked, those before it are locked again.
+                    for url in locked {
+                        var info = stat()
+                        guard lstat(url.path, &info) == 0 else { throw StorageDeletionFailure(.changed) }
+                        try await Self.files.setFinderFields(url, locked: false, comment: nil, inode: info.st_ino, device: info.st_dev)
+                        unlocked.append(UnlockedItem(url: url, inode: info.st_ino, device: info.st_dev))
+                    }
+                    if Self.stopAfterUnlockForSmoke { throw CancellationError() }
+                    // Planned again: the unlock changed the items the first plan had read.
+                    plan = try await AppAutomation.deletion.plan(sources: entries.map(\.url), recursive: true, entryLimit: Self.deletionLimit)
+                } catch { _ = await Self.relockRemaining(unlocked); throw error }
             }
-            let gone = Set(entries.map(\.id))
-            await MainActor.run { job.owner?.itemsRemoved(gone) }
+            let ids = Set(entries.map(\.id))
+            await MainActor.run { job.owner?.deletionStarted(ids) }
+            do { try await self.deleteConfirmed(plan, entries: entries, job: job, throttle: throttle) }
+            catch {
+                await MainActor.run { job.owner?.deletionEnded(ids) }
+                await self.settleUnlocked(unlocked)
+                throw error
+            }
+            await MainActor.run { job.owner?.deletionEnded(ids) }
+            await self.settleUnlocked(unlocked)
             return []
         }
+    }
+    /// The confirmed deletion of `entries`, with the administrator's password when it is needed.
+    private nonisolated func deleteConfirmed(_ plan: StorageDeletionPlan, entries: [FileEntry], job: FileJob, throttle: ProgressThrottle) async throws {
+        do {
+            _ = try await Self.files.executeDeletion(planID: plan.id, using: AppAutomation.deletion, recordUndo: true,
+                // At most 20 updates a second: smooth to watch, while one hop to the main thread per
+                // item would slow a large deletion.
+                progress: { completed, total in
+                    guard throttle.due(final: completed == total) else { return }
+                    await MainActor.run { self.updateCount(completed, of: total, job: job) }
+                },
+                authorizationCheck: { _ in !Task.isCancelled })
+        } catch let failure as StorageDeletionFailure where failure.reason == .permissionDenied {
+            #if APP_STORE
+            throw failure
+            #else
+            // As the Finder: what this user may not move goes after the administrator's password.
+            let remaining = entries.map(\.url).filter { $0.isFileURL && (try? $0.checkResourceIsReachable()) == true }
+            // Unless nothing in the file system forbids the move: then macOS privacy refused it,
+            // and the password is no answer.
+            if remaining.contains(where: { !AdministratorTrash.ownershipBlocks($0) }) {
+                let gone = Set(entries.filter { !remaining.contains($0.url) }.map(\.id))
+                if !gone.isEmpty { await MainActor.run { job.owner?.itemsRemoved(gone) } }
+                throw DeletionPrivacyRefusal()
+            }
+            let outcome = await MainActor.run { AdministratorTrash.move(remaining) }
+            switch outcome {
+            case .moved(let moved):
+                let gone = Set(entries.filter { !remaining.contains($0.url) || moved.contains($0.url) }.map(\.id))
+                await MainActor.run { job.owner?.itemsRemoved(gone) }
+                if moved.count < remaining.count { throw StorageDeletionFailure(.permissionDenied, completed: moved) }
+                return
+            case .cancelled:
+                let gone = Set(entries.filter { !remaining.contains($0.url) }.map(\.id))
+                await MainActor.run { job.owner?.itemsRemoved(gone) }
+                throw CancellationError()
+            case .failed: throw failure
+            }
+            #endif
+        }
+        let gone = Set(entries.map(\.id))
+        await MainActor.run { job.owner?.itemsRemoved(gone) }
     }
     /// How many items one deletion from the window may hold: the most the move to the Trash accepts
     /// (`LocalTransferRecovery`). Automation keeps its own, smaller limit.
@@ -492,16 +726,21 @@ final class FileCommands: NSObject, NSWindowDelegate {
         var contents = L10n.text("properties.calculating")
         if measuresFolder { size = contents }
         var tagsText = ""
+        // An SFTP item shows its permission bits, asked of the server ("rwxr-xr-x").
+        let isSFTP = SFTPBrowsing.isSFTP(entry.url)
+        var permissions = L10n.text("properties.calculating")
         let text = NSTextView()
         func render() {
             let details = [
                 (L10n.text("column.kind"), L10n.current.fileKind(entry)),
                 (L10n.text("column.size"), size)
             ] + (measuresFolder ? [(L10n.text("properties.contents"), contents)] : []) + [
-                (L10n.text("column.modified"), entry.modified.map(L10n.current.date) ?? "—"),
+                (L10n.text("column.modified"), entry.modified.map(L10n.current.date) ?? "—")
+            ] + (isSFTP ? [(L10n.text("properties.permissions"), permissions)] : []) + [
                 (L10n.text("properties.path"), CloudAccounts.shared.address(for: entry.url))
             ]
             text.string = details.map { $0.0 + "\n" + $0.1 }.joined(separator: "\n\n") + tagsText
+            propertiesTextForSmoke = text.string
         }
         text.isEditable = false
         text.drawsBackground = false
@@ -509,6 +748,14 @@ final class FileCommands: NSObject, NSWindowDelegate {
         render()
         text.setAccessibilityLabel(L10n.text("command.properties"))
         var measuring: Task<DirectorySize.Total?, Never>?
+        if isSFTP {
+            Task { [weak text] in
+                let item = try? await SFTPBrowsing.item(entry.url)
+                guard text != nil else { return }
+                permissions = item?.permissionText ?? "—"
+                render()
+            }
+        }
         if measuresFolder || (entry.size == nil && entry.url.isFileURL && !entry.isDirectory) {
             let url = entry.url
             let work = Task.detached(priority: .utility) { () -> DirectorySize.Total? in
@@ -538,9 +785,22 @@ final class FileCommands: NSObject, NSWindowDelegate {
         alert.accessoryView = scroll
         alert.addButton(withTitle: L10n.text("dialog.confirm"))
         let editableItem = entry.url.isFileURL && entry.secureFolderURL == nil && !entry.isSymbolicLink && !SecureFolderService.isSessionURL(entry.url)
+        // Locked and Comments, as in the Finder's Get Info: read away from the main thread, written
+        // when the window closes (except Cancel), and only if the item is still the one shown.
+        let finder = editableItem ? PropertiesFinderFields() : nil
+        if let finder {
+            let stack = NSStackView(views: [scroll, finder.locked, finder.commentsTitle, finder.commentsScroll])
+            stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
+            stack.setFrameSize(NSSize(width: 440, height: 210 + 8 + 22 + 8 + 18 + 8 + 70))
+            alert.accessoryView = stack
+            finder.load(entry.url)
+            propertiesFields = finder
+        }
         if editableItem {
             alert.addButton(withTitle: L10n.text("permissions.title"))
             alert.addButton(withTitle: L10n.text("search.tags_edit"))
+            let cancel = alert.addButton(withTitle: L10n.text("dialog.cancel"))
+            cancel.keyEquivalent = "\u{1b}"
             Task { [weak text] in
                 let tags = try? await Task.detached(priority: .utility) { try FinderTags.read(entry.url) }.value
                 guard let tags, !tags.isEmpty, text != nil else { return }
@@ -548,36 +808,117 @@ final class FileCommands: NSObject, NSWindowDelegate {
                 render()
             }
         }
-        let escape = alert.closingOnEscape(over: window)
+        // With Cancel, Escape is Cancel; without it (nothing to edit), Escape closes as OK does.
+        let cancelCode = NSApplication.ModalResponse(NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1)
+        let escape = alert.closingOnEscape(over: window, returnCode: editableItem ? cancelCode : .alertFirstButtonReturn)
         alert.beginSheetModal(for: window) { response in
             escape.stop()
             measuring?.cancel()
+            self.propertiesFields = nil
             guard editableItem else { return }
+            guard response != cancelCode else { return }
+            // Saved before another sheet takes the window.
+            if let finder { self.saveFinderFields(finder, entry: entry, window: window) }
             if response == .alertSecondButtonReturn { PermissionsDialog.present(for: entry, in: window) }
             if response == .alertThirdButtonReturn { SearchTagEditor.present(urls: [entry.url], owner: window) }
+        }
+    }
+    /// The text of the last Properties sheet, for the graphical tests.
+    private(set) var propertiesTextForSmoke = ""
+    /// The Locked box and the Comments field of the open Properties sheet, for the graphical tests.
+    private(set) var propertiesFields: PropertiesFinderFields?
+
+    private func saveFinderFields(_ finder: PropertiesFinderFields, entry: FileEntry, window: NSWindow) {
+        guard let loaded = finder.loaded else { return }
+        let lock = finder.locked.state == .on, comment = finder.comment.string
+        let changesLock = !loaded.systemLocked && lock != loaded.locked, changesComment = comment != loaded.comment
+        guard changesLock || changesComment else { return }
+        let url = entry.url
+        run("command.properties", refreshing: [url.explorerParent.explorerIdentity]) { _ in
+            try await Self.files.setFinderFields(url, locked: changesLock ? lock : nil, comment: changesComment ? comment : nil,
+                                                 inode: loaded.inode, device: loaded.device)
+            return [url]
         }
     }
     /// Opens local files in a specific application, reporting a failure like the other commands.
     func open(_ urls: [URL], withApplicationAt application: URL) {
         guard !shuttingDown, !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return }
+        if let count = openCountForSmoke { openCountForSmoke = count + 1; return }
         NSWorkspace.shared.open(urls, withApplicationAt: application, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             if error != nil { Task { @MainActor in self.presentError(key: "error.operation") } }
         }
     }
-    func openWith(_ entries: [FileEntry]) {
-        guard !shuttingDown, let window = owner?.window, !entries.isEmpty, entries.allSatisfy({ $0.url.isFileURL }) else { return }
+    /// "Other…" (and "Change the Default for .ext…", `changingDefault`): an app picked in a panel.
+    /// With "Always open" ticked, the default changes first and the files open after, even when
+    /// the change fails; changing the default alone opens nothing.
+    func openWith(_ entries: [FileEntry], changingDefault: Bool = false) {
+        guard !shuttingDown, let window = owner?.window, OpenWithMenu.canOpen(entries) else { return }
+        let kind = OpenWithMenu.sharedKind(entries)
+        if changingDefault && kind == nil { return }
         let picker = NSOpenPanel()
-        picker.title = L10n.text("command.open_with")
+        picker.title = L10n.text(changingDefault ? "open_with.menu" : "command.open_with")
         picker.allowedContentTypes = [.applicationBundle]
         picker.directoryURL = URL(fileURLWithPath: "/Applications")
         picker.canChooseDirectories = false
-        picker.beginSheetModal(for: window) { response in
-            guard !self.shuttingDown, response == .OK, let application = picker.url else { return }
-            NSWorkspace.shared.open(entries.map(\.url), withApplicationAt: application,
-                configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                    if error != nil { Task { @MainActor in self.presentError(key: "error.operation") } }
-                }
+        var always: NSButton?
+        if let kind {
+            if changingDefault {
+                picker.message = L10n.format("open_with.change_message", kind.ext)
+                picker.prompt = L10n.text("open_with.change_button")
+            } else {
+                let box = NSButton(checkboxWithTitle: L10n.format("open_with.always", kind.ext), target: nil, action: nil)
+                box.state = .off
+                box.sizeToFit()
+                let holder = NSView(frame: NSRect(x: 0, y: 0, width: box.frame.width + 40, height: box.frame.height + 16))
+                box.setFrameOrigin(NSPoint(x: 20, y: 8))
+                holder.addSubview(box)
+                picker.accessoryView = holder
+                picker.isAccessoryViewDisclosed = true
+                always = box
+            }
         }
+        openWithPanel = picker; openWithAlways = always
+        let urls = entries.map(\.url)
+        picker.beginSheetModal(for: window) { response in
+            self.openWithPanel = nil; self.openWithAlways = nil
+            guard !self.shuttingDown, response == .OK, let application = self.openWithChoiceForSmoke ?? picker.url else { return }
+            let changes = changingDefault || always?.state == .on
+            guard changes, let kind else { self.open(urls, withApplicationAt: application); return }
+            Task { @MainActor in
+                await self.changeDefault(to: application, for: kind)
+                if !changingDefault { self.open(urls, withApplicationAt: application) }
+            }
+        }
+    }
+    /// The open "Other…" panel and its "Always open" box; read only by the smoke test.
+    private(set) var openWithPanel: NSOpenPanel?
+    private(set) var openWithAlways: NSButton?
+    /// Smoke test only (`testOpenWith`), nil otherwise: the app the panel answers with, and a
+    /// count of the opens asked for, which then open nothing.
+    var openWithChoiceForSmoke: URL?
+    var openCountForSmoke: Int?
+    /// Smoke test only: the downloaded copy of a remote file, instead of opening it in an app.
+    var openedCopyForSmoke: ((URL) -> Void)?
+    /// Smoke test only: answers the operations' questions (conflicts, confirmations), and what they said.
+    var answerForSmoke: ((NSAlert) -> NSApplication.ModalResponse)?
+    var askedForSmoke: [String] = []
+    /// Smoke test only: the errors that would have been shown, instead of the sheets.
+    var errorsForSmoke: [String]?
+    func cancelAllForSmoke() { for job in jobs { cancel(job) } }
+
+    func changeDefault(to application: URL, for kind: (type: UTType, ext: String)) async {
+        do { try await OpenWithMenu.setting.setDefaultApplication(application, for: kind.type) }
+        catch {
+            let failure = error as NSError
+            // macOS asks the person to confirm the change; a "no" there is no error to report.
+            if Self.isUserCancel(failure) { return }
+            presentError(message: L10n.format("open_with.change_failed", OpenWithMenu.app(application).name, kind.ext),
+                         details: L10n.format("open_with.error_code", "\(failure.domain) \(failure.code)"))
+        }
+    }
+    static func isUserCancel(_ error: NSError) -> Bool {
+        (error.domain == NSCocoaErrorDomain && error.code == NSUserCancelledError)
+            || (error.domain == NSOSStatusErrorDomain && error.code == Int(userCanceledErr))
     }
     /// Compatibility for callers that need no handle on their operation.
     @discardableResult
@@ -626,6 +967,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
                         case .copyVerificationFailed: self.presentError(job: job, key: "operation.copy_verification_failed")
                         case .conflict: self.presentError(job: job, key: "error.conflict")
                         case .recursive: self.presentError(job: job, key: "error.recursive")
+                        case .locked: self.presentError(job: job, key: "error.locked_move")
                         case .cancelled: break
                         default: self.presentError(job: job, key: "error.operation")
                         }
@@ -643,6 +985,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
                         case .cancelled: break
                         }
                     }
+                } else if error is DeletionPrivacyRefusal {
+                    self.presentPrivacyRefusal(job: job)
                 } else if let failure = error as? StorageDeletionFailure {
                     if !failure.completed.isEmpty || !failure.indeterminate.isEmpty { self.presentError(job: job, key: "deletion.partial") }
                     else if failure.reason == .changed { self.presentError(job: job, key: "deletion.changed") }
@@ -650,6 +994,10 @@ final class FileCommands: NSObject, NSWindowDelegate {
                     else if failure.reason == .limitExceeded { self.presentError(job: job, message: L10n.format("deletion.limitExceeded", L10n.current.number(Self.deletionLimit))) }
                     else if failure.reason != .cancelled, let reason = failure.cloudReason { self.presentError(job: job, key: "cloud.error.\(reason.rawValue)") }
                     else if failure.reason != .cancelled { self.presentError(job: job, key: "error.operation") }
+                } else if let failure = error as? BatchRenameFailure {
+                    let folder = failure.stranded.first?.deletingLastPathComponent().lastPathComponent ?? ""
+                    self.presentError(job: job, message: L10n.format("batch.rename.stranded", L10n.current.number(failure.stranded.count), folder),
+                                      details: failure.stranded.map(\.lastPathComponent).joined(separator: "\n"))
                 } else if let failure = error as? SharedFileFailure {
                     if !failure.completed.isEmpty { self.presentError(job: job, key: "operation.partial") }
                     else if failure.reason != .cancelled { self.presentError(job: job, key: failure.reason == .conflict ? "error.conflict" : "error.operation") }
@@ -662,6 +1010,23 @@ final class FileCommands: NSObject, NSWindowDelegate {
                     else if failure.completedCount > 0 { self.presentError(job: job, key: "operation.partial") }
                     else if let reason = failure.cloudReason { self.presentError(job: job, key: "cloud.error.\(reason.rawValue)") }
                     else { self.presentError(job: job, key: failure.reason == .limitExceeded ? "storage.error.limitExceeded" : failure.reason == .conflictChanged ? "error.conflict" : "error.operation") }
+                } else if let failure = error as? RemoteTransferFailure {
+                    refresh(failure.completed)
+                    switch failure.reason {
+                    case .cancelled:
+                        if failure.completedItems > 0 { self.presentError(job: job, message: L10n.format("sftp.transfer.stopped", L10n.current.number(failure.completedItems))) }
+                    case .skippedLinks:
+                        self.presentError(job: job, message: L10n.text("sftp.transfer.links"), details: failure.skipped.joined(separator: "\n"))
+                    case .conflict: self.presentError(job: job, key: "error.conflict")
+                    case .limitExceeded: self.presentError(job: job, key: "storage.error.limitExceeded")
+                    case .unsupported: self.presentError(job: job, key: "error.operation")
+                    case .failed:
+                        let reason = failure.underlying.map { SFTPMessages.text(for: $0) } ?? L10n.text("error.operation")
+                        self.presentError(job: job, message: failure.completedItems > 0
+                            ? reason + "\n" + L10n.format("sftp.transfer.stopped", L10n.current.number(failure.completedItems)) : reason)
+                    }
+                } else if let failure = error as? PresentableFailure {
+                    self.presentError(job: job, message: failure.presentableMessage)
                 } else if let failure = error as? CloudFailure {
                     if failure.reason != .cancelled { self.presentError(job: job, key: "cloud.error.\(failure.reason.rawValue)") }
                 } else if !(error is CancellationError) { self.presentError(job: job, key: "error.operation") }
@@ -669,6 +1034,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
             // Undo follows the operation that finished last, whichever it was.
             if self.shuttingDown { self.undoKind = nil }
             else { self.undoKind = await Self.files.localUndoKind() }
+            if self.undoKind == nil { self.lockedBeforeTrash.removeAll() }
             self.finish(job)
         }
         return job
@@ -747,6 +1113,10 @@ final class FileCommands: NSObject, NSWindowDelegate {
         await questionTurn()
         defer { endQuestionTurn() }
         guard !shuttingDown, !Task.isCancelled, !job.cancelling else { return nil }
+        if let answer = answerForSmoke {
+            askedForSmoke.append(alert.messageText + "\n" + alert.informativeText)
+            return answer(alert)
+        }
         revealPanel(for: job)
         guard let panel = operationsPanel?.window else { return nil }
         // The question says which operation asks it when several are under way.
@@ -761,6 +1131,37 @@ final class FileCommands: NSObject, NSWindowDelegate {
                 }
             }
         } onCancel: { Task { @MainActor in self.dismissDecision(of: job) } }
+    }
+    /// Deleting on an SFTP server is for good: always asked, whatever the option says.
+    private func deleteOnServer(_ entries: [FileEntry]) {
+        guard entries.allSatisfy({ SFTPBrowsing.isSFTP($0.url) }) else { return }
+        let urls = entries.map(\.url)
+        run("command.delete", refreshing: Set(urls.map { $0.explorerParent.explorerIdentity })) { job in
+            guard await self.confirmServerDeletion(count: urls.count, job: job) else { throw CancellationError() }
+            let ids = Set(urls.map(\.explorerIdentity))
+            await MainActor.run { job.owner?.deletionStarted(ids) }
+            do {
+                _ = try await Self.files.guarded(writing: urls) {
+                    try await SFTPBrowsing.transfers.delete(urls) { done, total in
+                        Task { @MainActor in job.show(items: done, of: total) }
+                    }
+                }
+            } catch {
+                await MainActor.run { job.owner?.deletionEnded(ids) }
+                throw error
+            }
+            await MainActor.run { job.owner?.itemsRemoved(ids); job.owner?.deletionEnded(ids) }
+            return []
+        }
+    }
+    private func confirmServerDeletion(count: Int, job: FileJob) async -> Bool {
+        guard !shuttingDown, !Task.isCancelled else { return false }
+        let alert = NSAlert(); alert.alertStyle = .critical
+        alert.messageText = L10n.text("deletion.confirm")
+        alert.informativeText = L10n.text("sftp.delete.final") + "\n" + L10n.format("deletion.count", L10n.current.number(count))
+        alert.addButton(withTitle: L10n.text("dialog.cancel"))
+        alert.addButton(withTitle: L10n.text("command.delete"))
+        return await ask(alert, job: job) == .alertSecondButtonReturn
     }
     private func confirmDeletion(count: Int, job: FileJob) async -> Bool {
         guard !shuttingDown, !Task.isCancelled else { return false }
@@ -870,8 +1271,26 @@ final class FileCommands: NSObject, NSWindowDelegate {
     private func presentError(job: FileJob, message: String, details: String? = nil) {
         presentError(message: message, details: details, window: job.owner?.window)
     }
+    /// macOS privacy kept the app from moving items to the Trash (Full Disk Access missing, or
+    /// granted to another build of the app): the way out is in System Settings, not a password.
+    private func presentPrivacyRefusal(job: FileJob) {
+        guard !shuttingDown, onIdle == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L10n.text("operation.title")
+        alert.informativeText = L10n.text("deletion.privacy_denied")
+        alert.addButton(withTitle: L10n.text("access.open_settings"))
+        alert.addButton(withTitle: L10n.text("dialog.cancel"))
+        let open = { (response: NSApplication.ModalResponse) in
+            guard response == .alertFirstButtonReturn,
+                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
+            NSWorkspace.shared.open(url)
+        }
+        if let window = job.owner?.window ?? owner?.window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: open) }
+        else { open(DialogPlacement.runModal(alert.window) { alert.runModal() }) }
+    }
     private func presentError(message: String, details: String? = nil, window: NSWindow? = nil) {
         guard !shuttingDown, onIdle == nil else { return }
+        if errorsForSmoke != nil { errorsForSmoke?.append(message + (details.map { "\n" + $0 } ?? "")); return }
         let alert = NSAlert()
         alert.messageText = L10n.text("operation.title")
         alert.informativeText = message + (details.map { "\n\n" + $0 } ?? "")
@@ -879,6 +1298,9 @@ final class FileCommands: NSObject, NSWindowDelegate {
         else if onIdle == nil { _ = DialogPlacement.runModal(alert.window) { alert.runModal() } }
     }
 }
+
+/// macOS privacy, not the file system, refused a move to the Trash.
+struct DeletionPrivacyRefusal: Error {}
 
 /// AppKit may deliver a completion after quit already cancelled the same sheet.
 @MainActor
@@ -901,13 +1323,13 @@ struct EscapeCloser {
 
 extension NSAlert {
     @MainActor
-    func closingOnEscape(over parent: NSWindow) -> EscapeCloser {
+    func closingOnEscape(over parent: NSWindow, returnCode: NSApplication.ModalResponse = .alertFirstButtonReturn) -> EscapeCloser {
         let sheet = window
         return EscapeCloser(monitor: NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak parent] event in
             guard event.keyCode == 53, event.window === sheet, let parent,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.function, .numericPad]).isEmpty
             else { return event }
-            parent.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            parent.endSheet(sheet, returnCode: returnCode)
             return nil
         })
     }
@@ -925,5 +1347,53 @@ final class ProgressThrottle: @unchecked Sendable {
         guard final || now.timeIntervalSince(last) >= interval else { return false }
         last = now
         return true
+    }
+}
+
+/// Locked and Comments in Properties. The values arrive from a read away from the main thread;
+/// until then (and for an item the system locked) the controls wait.
+@MainActor
+final class PropertiesFinderFields {
+    struct Loaded: Sendable { let locked: Bool; let systemLocked: Bool; let comment: String; let inode: UInt64; let device: Int32 }
+    let locked = NSButton(checkboxWithTitle: L10n.text("properties.locked"), target: nil, action: nil)
+    let commentsTitle = NSTextField(labelWithString: L10n.text("properties.comments"))
+    let comment = NSTextView()
+    let commentsScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 70))
+    private(set) var loaded: Loaded?
+
+    init() {
+        locked.toolTip = L10n.text("properties.locked_help")
+        locked.setAccessibilityHelp(L10n.text("properties.locked_help"))
+        locked.isEnabled = false
+        comment.isEditable = false
+        comment.isRichText = false
+        comment.font = .systemFont(ofSize: NSFont.systemFontSize)
+        comment.setAccessibilityLabel(L10n.text("properties.comments"))
+        commentsScroll.hasVerticalScroller = true
+        commentsScroll.borderType = .bezelBorder
+        comment.frame.size.width = commentsScroll.contentSize.width
+        comment.autoresizingMask = [.width]
+        comment.textContainer?.widthTracksTextView = true
+        commentsScroll.documentView = comment
+        commentsScroll.translatesAutoresizingMaskIntoConstraints = false
+        commentsScroll.widthAnchor.constraint(equalToConstant: 440).isActive = true
+        commentsScroll.heightAnchor.constraint(equalToConstant: 70).isActive = true
+    }
+
+    func load(_ url: URL) {
+        Task { [weak self] in
+            let values = await Task.detached(priority: .userInitiated) { () -> Loaded? in
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { return nil }
+                return Loaded(locked: FinderMetadata.isLocked(url), systemLocked: FinderMetadata.isSystemLocked(url),
+                              comment: FinderMetadata.comment(url), inode: info.st_ino, device: info.st_dev)
+            }.value
+            guard let self, let values else { return }
+            self.loaded = values
+            self.locked.state = values.locked ? .on : .off
+            self.locked.isEnabled = !values.systemLocked
+            self.comment.string = values.comment
+            self.comment.isEditable = !values.systemLocked
+        }
     }
 }

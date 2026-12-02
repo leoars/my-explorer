@@ -9,6 +9,11 @@ again after adding or removing a file in Sources/MyExplorer:
 
     python3 scripts/generate-store-project.py
 
+A second target, `myexplorer-cli`, builds the automation helper from Sources/ExplorerCLI with its
+own Info.plist in the binary (a sandboxed tool without one stops at launch) and its own
+entitlements (sandbox and the app group, no `inherit`: AI assistants launch it, not the app). The
+app target copies it into Contents/MacOS, signed on copy (docs/APP-STORE.md, delivery A).
+
 The direct distribution does not use this project: scripts/build-app.sh stays the way
 it is built and notarized.
 """
@@ -19,7 +24,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT = os.path.join(ROOT, "My Explorer.xcodeproj")
-PRODUCTS = ["ExplorerCore", "ExplorerClipboard", "ExplorerLocalization", "ExplorerAutomation"]
+PRODUCTS = ["ExplorerCore", "ExplorerClipboard", "ExplorerLocalization", "ExplorerAutomation", "ExplorerSFTP"]
 LANGUAGES = ["en", "pt-BR", "es", "fr", "de", "ja", "ko", "it"]
 
 # Resources that SwiftPM does not produce: the localized Info.plist strings, the icon (drawn by
@@ -79,7 +84,7 @@ def main():
 
     extra = {}
     for name in ["Store/Info.plist", "Store/MyExplorer.entitlements", "Store/PrivacyInfo.xcprivacy",
-                 "Store/ExportOptions.plist"]:
+                 "Store/ExportOptions.plist", "Store/CLI-Info.plist", "Store/myexplorer-cli.entitlements"]:
         ref = gid("store:" + name)
         kind = "text.plist.xml" if not name.endswith(".entitlements") else "text.plist.entitlements"
         objects[ref] = {"isa": "PBXFileReference", "lastKnownFileType": kind, "path": name, "sourceTree": "SOURCE_ROOT"}
@@ -143,16 +148,79 @@ def main():
         objects[key] = {"isa": "XCConfigurationList", "buildConfigurations": [gid(prefix + "Debug"), gid(prefix + "Release")],
                         "defaultConfigurationIsVisible": 0, "defaultConfigurationName": "Release"}
 
+    # The automation helper: a command-line tool target.
+    cli_folder = os.path.join(ROOT, "Sources", "ExplorerCLI")
+    cli_refs, cli_builds = [], []
+    for name in sorted(f for f in os.listdir(cli_folder) if f.endswith(".swift")):
+        ref, build = gid("cli-ref:" + name), gid("cli-build:" + name)
+        objects[ref] = {"isa": "PBXFileReference", "lastKnownFileType": "sourcecode.swift",
+                        "path": "Sources/ExplorerCLI/" + name, "sourceTree": "SOURCE_ROOT"}
+        objects[build] = {"isa": "PBXBuildFile", "fileRef": ref}
+        cli_refs.append(ref)
+        cli_builds.append(build)
+    cli_dependency, cli_link = gid("cli-product:ExplorerAutomation"), gid("cli-link:ExplorerAutomation")
+    objects[cli_dependency] = {"isa": "XCSwiftPackageProductDependency", "package": package, "productName": "ExplorerAutomation"}
+    objects[cli_link] = {"isa": "PBXBuildFile", "productRef": cli_dependency}
+    cli_sources, cli_frameworks = gid("cli-sources"), gid("cli-frameworks")
+    objects[cli_sources] = {"isa": "PBXSourcesBuildPhase", "buildActionMask": 2147483647, "files": cli_builds,
+                            "runOnlyForDeploymentPostprocessing": 0}
+    objects[cli_frameworks] = {"isa": "PBXFrameworksBuildPhase", "buildActionMask": 2147483647, "files": [cli_link],
+                               "runOnlyForDeploymentPostprocessing": 0}
+    cli_product, cli_group = gid("cli-product"), gid("group:cli")
+    objects[cli_product] = {"isa": "PBXFileReference", "explicitFileType": "compiled.mach-o.executable",
+                            "path": "myexplorer-cli", "sourceTree": "BUILT_PRODUCTS_DIR"}
+    objects[products_group]["children"].append(cli_product)
+    objects[cli_group] = {"isa": "PBXGroup", "children": cli_refs, "name": "ExplorerCLI", "sourceTree": "<group>"}
+    objects[main_group]["children"].insert(1, cli_group)
+
+    # The helper carries the app's version (Store/Info.plist), which the store validates.
+    with open(os.path.join(ROOT, "Store", "Info.plist"), "rb") as stream:
+        store_info = plistlib.load(stream)
+
+    def cli_settings(configuration):
+        return {
+            "MARKETING_VERSION": store_info["CFBundleShortVersionString"],
+            "CURRENT_PROJECT_VERSION": store_info["CFBundleVersion"],
+            "PRODUCT_NAME": "myexplorer-cli", "PRODUCT_MODULE_NAME": "ExplorerCLI",
+            # The same identifier scripts/build-app.sh gives the helper of the direct version.
+            "PRODUCT_BUNDLE_IDENTIFIER": "io.github.leoars.myexplorer.cli",
+            "INFOPLIST_FILE": "Store/CLI-Info.plist", "GENERATE_INFOPLIST_FILE": "NO",
+            "CREATE_INFOPLIST_SECTION_IN_BINARY": "YES",
+            "CODE_SIGN_ENTITLEMENTS": "Store/myexplorer-cli.entitlements",
+            "CODE_SIGN_STYLE": "Automatic", "DEVELOPMENT_TEAM": "GV4SHC87M4",
+            "ENABLE_HARDENED_RUNTIME": "YES", "SKIP_INSTALL": "YES",
+            "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/../Frameworks",
+        }
+
+    cli_list = gid("cli-configlist")
+    for name in ("Debug", "Release"):
+        objects[gid("c" + name)] = {"isa": "XCBuildConfiguration", "name": name, "buildSettings": cli_settings(name)}
+    objects[cli_list] = {"isa": "XCConfigurationList", "buildConfigurations": [gid("cDebug"), gid("cRelease")],
+                         "defaultConfigurationIsVisible": 0, "defaultConfigurationName": "Release"}
+    cli_target = gid("cli-target")
+    objects[cli_target] = {"isa": "PBXNativeTarget", "name": "myexplorer-cli", "productName": "myexplorer-cli",
+                           "productReference": cli_product, "productType": "com.apple.product-type.tool",
+                           "buildPhases": [cli_sources, cli_frameworks], "buildRules": [], "dependencies": [],
+                           "packageProductDependencies": [cli_dependency], "buildConfigurationList": cli_list}
+
     target, project = gid("target"), gid("project")
+    proxy, dependency = gid("cli-proxy"), gid("cli-dependency")
+    objects[proxy] = {"isa": "PBXContainerItemProxy", "containerPortal": project, "proxyType": "1",
+                      "remoteGlobalIDString": cli_target, "remoteInfo": "myexplorer-cli"}
+    objects[dependency] = {"isa": "PBXTargetDependency", "target": cli_target, "targetProxy": proxy}
+    embed_build, embed = gid("cli-embed-build"), gid("cli-embed")
+    objects[embed_build] = {"isa": "PBXBuildFile", "fileRef": cli_product, "settings": {"ATTRIBUTES": ["CodeSignOnCopy"]}}
+    objects[embed] = {"isa": "PBXCopyFilesBuildPhase", "buildActionMask": 2147483647, "dstPath": "", "dstSubfolderSpec": 6,
+                      "files": [embed_build], "name": "Embed the automation helper", "runOnlyForDeploymentPostprocessing": 0}
     objects[target] = {"isa": "PBXNativeTarget", "name": "My Explorer", "productName": "My Explorer",
                        "productReference": product, "productType": "com.apple.product-type.application",
-                       "buildPhases": [sources_phase, frameworks_phase, script], "buildRules": [], "dependencies": [],
+                       "buildPhases": [sources_phase, frameworks_phase, embed, script], "buildRules": [], "dependencies": [dependency],
                        "packageProductDependencies": product_ids, "buildConfigurationList": target_list}
     objects[project] = {"isa": "PBXProject", "attributes": {"LastSwiftUpdateCheck": "1600", "BuildIndependentTargetsInParallel": 1},
                         "buildConfigurationList": project_list, "compatibilityVersion": "Xcode 15.0",
                         "developmentRegion": "en", "hasScannedForEncodings": 0, "knownRegions": LANGUAGES + ["Base"],
                         "mainGroup": main_group, "productRefGroup": products_group, "packageReferences": [package],
-                        "projectDirPath": "", "projectRoot": "", "targets": [target]}
+                        "projectDirPath": "", "projectRoot": "", "targets": [target, cli_target]}
     document = {"archiveVersion": "1", "classes": {}, "objectVersion": "60", "objects": objects, "rootObject": project}
     os.makedirs(PROJECT, exist_ok=True)
     with open(os.path.join(PROJECT, "project.pbxproj"), "wb") as stream:

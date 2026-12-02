@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-all}"
-if [[ "$mode" != all && "$mode" != git && "$mode" != shutdown && "$mode" != session && "$mode" != ocr && "$mode" != stability && "$mode" != buttons && "$mode" != eject && "$mode" != volumes && "$mode" != vault && "$mode" != dialogs && "$mode" != trash-undo && "$mode" != rename && "$mode" != deletion && "$mode" != search && "$mode" != address && "$mode" != clipboard && "$mode" != s3-drag && "$mode" != shortcuts && "$mode" != markdown && "$mode" != windows ]]; then
-  echo "Usage: $0 [all|search|address|git|shutdown|session|ocr|stability|buttons|eject|volumes|vault|clipboard|dialogs|deletion|rename|trash-undo|s3-drag|shortcuts|markdown|windows]" >&2
+if [[ "$mode" != all && "$mode" != git && "$mode" != shutdown && "$mode" != session && "$mode" != ocr && "$mode" != stability && "$mode" != buttons && "$mode" != eject && "$mode" != volumes && "$mode" != vault && "$mode" != dialogs && "$mode" != trash-undo && "$mode" != rename && "$mode" != deletion && "$mode" != search && "$mode" != address && "$mode" != clipboard && "$mode" != s3-drag && "$mode" != shortcuts && "$mode" != markdown && "$mode" != windows && "$mode" != macros && "$mode" != external-open && "$mode" != quick-look && "$mode" != file-commands && "$mode" != spring-loading && "$mode" != tags && "$mode" != grouping && "$mode" != network && "$mode" != webdav && "$mode" != sftp ]]; then
+  echo "Usage: $0 [all|search|address|git|shutdown|session|ocr|stability|buttons|eject|volumes|vault|clipboard|dialogs|deletion|rename|trash-undo|s3-drag|shortcuts|markdown|windows|macros|external-open|quick-look|file-commands|spring-loading|tags|grouping|network|webdav|sftp]" >&2
   exit 2
 fi
 if [[ "$mode" == all ]]; then
@@ -60,7 +60,7 @@ run_smoke() {
   local out="$fixture_root/smoke.stdout" err="$fixture_root/smoke.stderr"
   : > "$out"
   : > "$err"
-  open -n -W --stdout "$out" --stderr "$err" "$PWD/dist/My Explorer.app" --args "$@"
+  open -n -W ${SFTP_SMOKE_CAPTURE:+--env "SFTP_SMOKE_CAPTURE=$SFTP_SMOKE_CAPTURE"} --stdout "$out" --stderr "$err" "$PWD/dist/My Explorer.app" --args "$@"
   python3 - "$out" "$err" <<'PYLOG'
 import pathlib, sys
 output = "\n".join(pathlib.Path(path).read_text() for path in sys.argv[1:])
@@ -96,6 +96,55 @@ if [[ "$mode" == windows || "$mode" == all ]]; then
   run_smoke --smoke-test --multi-window-smoke --directory "$fixture_root"
   if [[ "$mode" == windows ]]; then exit 0; fi
 fi
+if [[ "$mode" == file-commands || "$mode" == all ]]; then
+  run_smoke --smoke-test --file-commands-smoke --directory "$fixture_root"
+  if [[ "$mode" == file-commands ]]; then exit 0; fi
+fi
+if [[ "$mode" == spring-loading || "$mode" == all ]]; then
+  run_smoke --smoke-test --spring-loading-smoke --directory "$fixture_root"
+  if [[ "$mode" == spring-loading ]]; then exit 0; fi
+fi
+if [[ "$mode" == tags || "$mode" == all ]]; then
+  run_smoke --smoke-test --tags-smoke --directory "$fixture_root"
+  if [[ "$mode" == tags ]]; then exit 0; fi
+fi
+if [[ "$mode" == grouping || "$mode" == all ]]; then
+  run_smoke --smoke-test --grouping-smoke --directory "$fixture_root"
+  if [[ "$mode" == grouping ]]; then exit 0; fi
+fi
+# Not in "all": needs a WebDAV server; WEBDAV_URL and WEBDAV_SHARE (the folder it serves) name it.
+if [[ "$mode" == webdav ]]; then
+  run_smoke --smoke-test --webdav-smoke --directory "$fixture_root" --webdav-url "${WEBDAV_URL:?}" "${WEBDAV_SHARE:?}"
+  exit 0
+fi
+# Not in "all": a throwaway sshd (scripts/sftp-test-server.sh), only on 127.0.0.1, stopped and
+# deleted at the end; Keychain items go to a service of the test's own, removed by the test.
+if [[ "$mode" == sftp ]]; then
+  eval "$(bash scripts/sftp-test-server.sh start)"
+  trap 'bash scripts/sftp-test-server.sh stop; rm -rf "$fixture_root"; defaults delete "$smoke_suite" >/dev/null 2>&1 || true' EXIT
+  run_smoke --smoke-test --sftp-smoke --directory "$fixture_root" --sftp-server "$SFTP_TEST_HOST" "$SFTP_TEST_PORT" "$SFTP_TEST_USER" "$SFTP_TEST_KEY" "$PWD/scripts/sftp-test-server.sh" "$SFTP_TEST_ROOT"
+  exit 0
+fi
+if [[ "$mode" == network || "$mode" == all ]]; then
+  run_smoke --smoke-test --network-smoke --directory "$fixture_root"
+  if [[ "$mode" == network ]]; then exit 0; fi
+fi
+if [[ "$mode" == quick-look || "$mode" == all ]]; then
+  run_smoke --smoke-test --quick-look-smoke --directory "$fixture_root"
+  if [[ "$mode" == quick-look ]]; then exit 0; fi
+fi
+if [[ "$mode" == external-open || "$mode" == all ]]; then
+  run_smoke --smoke-test --external-open-smoke --directory "$fixture_root"
+  launch_suite="MyExplorer.Smoke.External.$(uuidgen)"
+  run_smoke --smoke-test --external-launch-prepare on --smoke-suite "$launch_suite" --directory "$fixture_root"
+  run_smoke --smoke-test --external-launch-smoke restored --smoke-suite "$launch_suite" --session-fixture-root "$fixture_root" --external-at-launch "$fixture_root/Pictures" --external-at-launch "$fixture_root/Downloads"
+  run_smoke --smoke-test --external-launch-prepare off --smoke-suite "$launch_suite" --directory "$fixture_root"
+  run_smoke --smoke-test --external-launch-smoke single --smoke-suite "$launch_suite" --session-fixture-root "$fixture_root" --external-at-launch "$fixture_root/Pictures"
+  touch "$fixture_root/Documents/.launch-secret"
+  run_smoke --smoke-test --external-launch-smoke hidden --smoke-suite "$launch_suite" --session-fixture-root "$fixture_root" --external-at-launch "$fixture_root/Documents/.launch-secret"
+  rm -f "$fixture_root/Documents/.launch-secret"
+  if [[ "$mode" == external-open ]]; then exit 0; fi
+fi
 if [[ "$mode" == shortcuts || "$mode" == all ]]; then
   run_smoke --smoke-test --shortcuts-smoke --directory "$fixture_root"
   if [[ "$mode" == shortcuts ]]; then exit 0; fi
@@ -108,6 +157,10 @@ fi
 if [[ "$mode" == deletion || "$mode" == all ]]; then
   run_smoke --smoke-test --deletion-smoke --directory "$fixture_root"
   if [[ "$mode" == deletion ]]; then exit 0; fi
+fi
+if [[ "$mode" == macros || "$mode" == all ]]; then
+  run_smoke --smoke-test --macro-smoke --directory "$fixture_root"
+  if [[ "$mode" == macros ]]; then exit 0; fi
 fi
 if [[ "$mode" == dialogs || "$mode" == all ]]; then
   run_smoke --smoke-test --dialogs-smoke --directory "$fixture_root" --light

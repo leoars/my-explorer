@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-public enum CloudProvider: String, Codable, CaseIterable, Sendable { case s3, azure, gcs }
+public enum CloudProvider: String, Codable, CaseIterable, Sendable {
+    case s3, azure, gcs
+    /// A server reached over SSH; its fields are `host`, `port`, `username` and `startPath`.
+    case sftp
+}
 
 /// Connection metadata is safe to persist; credentials deliberately live in a separate, non-Codable type.
 public struct CloudConnection: Identifiable, Codable, Equatable, Sendable {
@@ -11,11 +15,21 @@ public struct CloudConnection: Identifiable, Codable, Equatable, Sendable {
     public var bucket: String
     public var region: String?
     public var account: String?
+    /// SFTP only. Absent in connections saved before SFTP, which still read (all optional).
+    public var host: String?
+    public var port: Int?
+    public var username: String?
+    /// Where the connection opens: an absolute path of the server, or empty for the account's home.
+    public var startPath: String?
     public init(id: UUID = UUID(), name: String, provider: CloudProvider, bucket: String,
-                region: String? = nil, account: String? = nil) {
+                region: String? = nil, account: String? = nil,
+                host: String? = nil, port: Int? = nil, username: String? = nil, startPath: String? = nil) {
         self.id = id; self.name = name; self.provider = provider; self.bucket = bucket
         self.region = region; self.account = account
+        self.host = host; self.port = port; self.username = username; self.startPath = startPath
     }
+    /// The port an SFTP connection uses: 22 unless told otherwise.
+    public var sftpPort: Int { port ?? 22 }
 }
 
 public struct CloudCredentials: Sendable {
@@ -24,10 +38,14 @@ public struct CloudCredentials: Sendable {
     public let sessionToken: String?
     public let sasToken: String?
     public let accessToken: String?
+    /// SFTP: a password, or the text of a private key (never its path); at most one of them.
+    public let password: String?
+    public let privateKey: String?
     public init(accessKeyID: String? = nil, secretAccessKey: String? = nil, sessionToken: String? = nil,
-                sasToken: String? = nil, accessToken: String? = nil) {
+                sasToken: String? = nil, accessToken: String? = nil, password: String? = nil, privateKey: String? = nil) {
         self.accessKeyID = accessKeyID; self.secretAccessKey = secretAccessKey; self.sessionToken = sessionToken
         self.sasToken = sasToken; self.accessToken = accessToken
+        self.password = password; self.privateKey = privateKey
     }
 }
 

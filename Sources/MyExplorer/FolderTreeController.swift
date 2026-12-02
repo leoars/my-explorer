@@ -54,6 +54,16 @@ final class FolderNode: NSObject {
     let symbol: String
     var volume: VolumeMount?
     var savedSearch: ExplorerSavedSearch?
+    /// A server of the Network group, or the line saying why it has none.
+    var networkServer: NetworkDiscovery.Server?
+    var networkStatus: NetworkBrowser.State?
+    /// Not a folder: a search, a tag, a server or a status line. Nothing is dropped on it,
+    /// dragged from it or kept as a favorite.
+    var isVirtual: Bool { savedSearch != nil || networkServer != nil || networkStatus != nil }
+    /// A tag of the Tags section: it searches the Mac for the tag (as a search not kept), and a
+    /// tag seen on items (not a system colour) can be taken out of the section.
+    var tag: FinderTag?
+    var isSeenTag = false
     var volumeLink = false
     let isGroup: Bool
     var children: [FolderNode]?
@@ -118,6 +128,13 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     private let searchLibrary = ExplorerSearchLibrary()
     private let searchRoot = FolderNode(url: URL(string: "myexplorer-search:///")!,
                                         title: L10n.text("search.saved"), symbol: "folder.badge.gearshape", isGroup: true)
+    private let tagsRoot = FolderNode(url: URL(string: "myexplorer-tags:///")!, title: L10n.text("tags.title"), symbol: "tag", isGroup: true)
+    private var tagsShown: [FinderTag] = []
+    private let networkRoot = FolderNode(url: URL(string: "myexplorer-network:///")!, title: L10n.text("network.title"), symbol: "network", isGroup: true)
+    let networkBrowser = NetworkBrowser()
+    private var networkShown: ([NetworkDiscovery.Server], NetworkBrowser.State)?
+    /// A server of the Network group was clicked, or one of its services chosen.
+    var onConnectServer: ((URL) -> Void)?
     private let cloudRoot: FolderNode
     private var hidden = false
     private var generation = 0
@@ -153,8 +170,10 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             FolderNode(url: URL(fileURLWithPath: "/"), title: L10n.text("tree.computer"), symbol: "internaldrive"),
             FolderNode(url: URL(fileURLWithPath: "/Volumes"), title: L10n.text("tree.volumes"), symbol: "externaldrive")
         ]
+        fixedRoots.append(networkRoot)
         fixedRoots.append(cloudRoot)
         fixedRoots.append(searchRoot)
+        fixedRoots.append(tagsRoot)
         fixedRoots.append(mobileRoot)
         fixedRoots.append(trashRoot)
         super.init()
@@ -180,8 +199,12 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         outline.setAccessibilityIdentifier("explorer.tree")
         reloadCloudConnections()
         reloadSavedSearches()
+        reloadTags()
+        networkBrowser.onChange = { [weak self] discovery, state in self?.showNetwork(discovery.servers, state: state) }
+        showNetwork([], state: .searching)
         reloadShortcuts()
         CloudAccounts.shared.onChange = { [weak self] in self?.reloadCloudConnections() }
+        NotificationCenter.default.addObserver(self, selector: #selector(seenTagsChanged), name: SeenTags.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(shortcutsChanged), name: FolderShortcuts.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(presenceChanged), name: FolderPresence.didChange, object: nil)
     }
@@ -250,7 +273,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// the tree (the home folder, Documents, ...): they can be copied and looked at, but not moved,
     /// renamed or deleted from there.
     private func folder(for node: FolderNode) -> (entry: FileEntry, isPlace: Bool)? {
-        guard !node.isGroup, node.savedSearch == nil, node.volume == nil, !node.volumeLink,
+        guard !node.isGroup, !node.isVirtual, node.volume == nil, !node.volumeLink,
               node !== trashRoot, node !== mobileRoot else { return nil }
         if node.url.isFileURL {
             // The computer and the list of volumes keep their own menu.
@@ -284,6 +307,134 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         selecting = false
     }
 
+    /// The Tags section: the seven system colours, in the Finder's order and named in the
+    /// current language, then the tags seen on items, by name. Read again only when that changes,
+    /// so scrolling the list (which notes tags) does not reload the tree.
+    private func reloadTags() {
+        let seen = FinderTagStyle.seen.tags.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let system = FinderTagStyle.systemColors.map { FinderTag(name: FinderTagStyle.name($0), color: $0) }
+        guard system + seen != tagsShown || tagsRoot.children == nil else { return }
+        tagsShown = system + seen
+        func node(_ tag: FinderTag, seen: Bool) -> FolderNode {
+            let name = tag.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? UUID().uuidString
+            let node = FolderNode(url: tagsRoot.url.appendingPathComponent((seen ? "seen-" : "color-") + name), title: tag.name, symbol: "tag")
+            var spec = ExplorerSearchSpec(folder: RealHome.url)
+            spec.scope = .computer
+            spec.tag = tag.name
+            node.savedSearch = ExplorerSavedSearch(title: tag.name, spec: spec)
+            node.tag = tag; node.isSeenTag = seen
+            return node
+        }
+        tagsRoot.children = system.map { node($0, seen: false) } + seen.map { node($0, seen: true) }
+        selecting = true
+        outline.reloadItem(tagsRoot, reloadChildren: true)
+        selecting = false
+    }
+
+    @objc private func seenTagsChanged(_ notification: Notification) { reloadTags() }
+
+    // MARK: Network
+
+    /// The servers found, by name; with none, one grey line: still looking, nothing found, or
+    /// no Local Network permission (a click opens System Settings).
+    func showNetwork(_ servers: [NetworkDiscovery.Server], state: NetworkBrowser.State) {
+        if let shown = networkShown, shown.0 == servers, shown.1 == state, networkRoot.children != nil { return }
+        networkShown = (servers, state)
+        if servers.isEmpty {
+            let key = state == .denied ? "network.denied" : state == .searching ? "network.searching" : "network.none"
+            let line = FolderNode(url: networkRoot.url.appendingPathComponent("status"), title: L10n.text(key), symbol: "info")
+            line.networkStatus = state
+            networkRoot.children = [line]
+        } else {
+            networkRoot.children = servers.map { server in
+                let name = server.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? UUID().uuidString
+                let node = FolderNode(url: networkRoot.url.appendingPathComponent(name), title: server.name, symbol: "server")
+                node.networkServer = server
+                return node
+            }
+        }
+        selecting = true
+        outline.reloadItem(networkRoot, reloadChildren: true)
+        selecting = false
+    }
+
+    /// The group open: look for servers (macOS asks for the Local Network permission the first
+    /// time); closed, or the window gone: stop.
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        guard notification.userInfo?["NSObject"] as AnyObject? === networkRoot else { return }
+        networkBrowser.start()
+    }
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard notification.userInfo?["NSObject"] as AnyObject? === networkRoot else { return }
+        networkBrowser.stop()
+    }
+    func stopNetwork() { networkBrowser.stop() }
+
+    private func networkMenu(for node: FolderNode) -> NSMenu? {
+        guard let server = node.networkServer, server.addresses.count > 1 else { return nil }
+        let menu = NSMenu()
+        for address in server.addresses {
+            let item = menu.addItem(withTitle: L10n.format("network.connect_with", Self.serviceName(address.service)), action: #selector(connectChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = address.url
+        }
+        ExplorerStyle.configureMenu(menu)
+        return menu
+    }
+    @objc private func connectChosen(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        onConnectServer?(url)
+    }
+    static func serviceName(_ service: NetworkDiscovery.Service) -> String {
+        switch service {
+        case .smb: "SMB"
+        case .nfs: "NFS"
+        case .webdavSecure: "WebDAV (HTTPS)"
+        case .webdav: "WebDAV"
+        case .ftp: "FTP"
+        }
+    }
+
+    /// Smoke test only: the group as shown, a click on one of its lines, and a server's menu.
+    var networkForSmoke: [FolderNode] { networkRoot.children ?? [] }
+    func activateNetworkForSmoke(_ node: FolderNode) { activateNetwork(node) }
+    func networkMenuForSmoke(_ node: FolderNode) -> NSMenu? { networkMenu(for: node) }
+    var networkGroupForSmoke: FolderNode { networkRoot }
+    var cloudGroupForSmoke: FolderNode { cloudRoot }
+
+    private func activateNetwork(_ node: FolderNode) {
+        if let server = node.networkServer, let url = server.preferred { onConnectServer?(url); return }
+        if node.networkStatus == .denied, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func removeSeenTag(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        FinderTagStyle.seen.remove(name)
+    }
+
+    /// Smoke test only: the section as shown, and a click on one of its tags.
+    var tagsForSmoke: [(tag: FinderTag, seen: Bool)] { (tagsRoot.children ?? []).compactMap { node in node.tag.map { ($0, node.isSeenTag) } } }
+    func openTagForSmoke(_ name: String) {
+        guard let node = tagsRoot.children?.first(where: { $0.tag?.name == name }), let search = node.savedSearch else { return }
+        onSavedSearch?(search)
+    }
+    func tagMenuForSmoke(_ name: String) -> NSMenu? {
+        guard let node = tagsRoot.children?.first(where: { $0.tag?.name == name }) else { return nil }
+        return tagMenu(for: node)
+    }
+
+    private func tagMenu(for node: FolderNode) -> NSMenu? {
+        guard node.isSeenTag, let tag = node.tag else { return nil }
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: L10n.text("tags.remove"), action: #selector(removeSeenTag(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = tag.name
+        ExplorerStyle.configureMenu(menu)
+        return menu
+    }
+
     @objc private func forgetSavedSearch(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
         do { try searchLibrary.remove(id); reloadSavedSearches() }
@@ -293,13 +444,26 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     private func contextMenu(for row: Int) -> NSMenu? {
         if row >= 0, let node = outline.item(atRow: row) as? FolderNode,
            let location = RemoteLocation.parse(node.url), location.key.isEmpty {
+            // A connection: open it, keep it as a favorite, or disconnect it.
             let menu = NSMenu()
+            let open = menu.addItem(withTitle: L10n.text("command.open"), action: #selector(openNode(_:)), keyEquivalent: "")
+            open.target = self
+            open.representedObject = node.url
+            open.image = ExplorerStyle.symbol("arrow.up.forward.square", description: open.title)
+            if let favorite = favoriteItem(for: node) { menu.addItem(favorite) }
+            let copy = menu.addItem(withTitle: L10n.text("command.copy_path"), action: #selector(copyNodePath(_:)), keyEquivalent: "")
+            copy.target = self
+            copy.representedObject = node.url
+            copy.image = ExplorerStyle.symbol("doc.on.clipboard", description: copy.title)
+            menu.addItem(.separator())
             let item = menu.addItem(withTitle: L10n.text("volume.disconnect"), action: #selector(disconnectCloud(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = location.connectionID
             ExplorerStyle.configureMenu(menu)
             return menu
         }
+        if row >= 0, let node = outline.item(atRow: row) as? FolderNode, node.tag != nil { return tagMenu(for: node) }
+        if row >= 0, let node = outline.item(atRow: row) as? FolderNode, node.networkServer != nil || node.networkStatus != nil { return networkMenu(for: node) }
         if row >= 0, let search = (outline.item(atRow: row) as? FolderNode)?.savedSearch {
             let menu = NSMenu()
             let item = menu.addItem(withTitle: L10n.text("search.forget"), action: #selector(forgetSavedSearch(_:)), keyEquivalent: "")
@@ -335,7 +499,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
 
     /// "Add to favorites" or "Remove from favorites", for a folder that can be one.
     private func favoriteItem(for node: FolderNode) -> NSMenuItem? {
-        guard node.url.isFileURL, node.savedSearch == nil, canBeFavorite?(node.url) ?? false else { return nil }
+        guard !node.isVirtual, !node.isGroup, canBeFavorite?(node.url) ?? false else { return nil }
         let isFavorite = ExplorerStyle.folderShortcuts.isFavorite(node.url)
         let item = NSMenuItem(title: L10n.text(isFavorite ? "favorites.remove" : "favorites.add"),
                               action: #selector(toggleFavorite(_:)), keyEquivalent: "")
@@ -350,6 +514,20 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         let shortcuts = ExplorerStyle.folderShortcuts
         if shortcuts.isFavorite(url) { shortcuts.removeFavorite(url) } else { shortcuts.addFavorite(url) }
     }
+
+    @objc private func copyNodePath(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(CloudAccounts.shared.address(for: url), forType: .string)
+    }
+
+    @objc private func openNode(_ sender: NSMenuItem) {
+        if let url = sender.representedObject as? URL { onNavigate?(url) }
+    }
+
+    /// Smoke test only: the context menu of a tree row.
+    func contextMenuForSmoke(_ node: FolderNode) -> NSMenu? { contextMenu(for: outline.row(forItem: node)) }
+    var cloudConnectionsForSmoke: [FolderNode] { cloudRoot.children ?? [] }
 
     @objc private func disconnectCloud(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? UUID { onDisconnectCloud?(id) }
@@ -390,6 +568,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         for root in roots { root.children = nil; root.loading = false; root.failure = nil }
         reloadCloudConnections()
         reloadSavedSearches()
+        tagsShown = []; reloadTags()
+        networkShown = nil; showNetwork(networkBrowser.discovery.servers, state: networkBrowser.state)
         selecting = true
         outline.collapseItem(nil, collapseChildren: true)
         outline.reloadData()
@@ -405,6 +585,10 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         mobileDevices?.relocalize()
         mobileRoot.title = L10n.text("devices.title")
         searchRoot.title = L10n.text("search.saved")
+        tagsRoot.title = L10n.text("tags.title")
+        networkRoot.title = L10n.text("network.title")
+        networkShown = nil; showNetwork(networkBrowser.discovery.servers, state: networkBrowser.state)
+        reloadTags()
         cloudRoot.title = L10n.text("cloud.title")
         trashRoot.title = L10n.text("trash.title")
         outline.setAccessibilityLabel(L10n.text("tree.accessibility"))
@@ -437,7 +621,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard let target = revealTarget else { return }
         // Start from the most specific location of the tree that holds the folder (Documents before
         // the home folder, the home folder before the computer).
-        let candidates = roots.filter { !$0.isGroup && $0.savedSearch == nil && $0.url.isFileURL && Self.contains($0.url, target) }
+        let candidates = roots.filter { !$0.isGroup && !$0.isVirtual && $0.url.isFileURL && Self.contains($0.url, target) }
         guard var node = candidates.max(by: { $0.url.standardizedFileURL.path.count < $1.url.standardizedFileURL.path.count }) else {
             revealTarget = nil
             selectIfVisible(target)
@@ -473,6 +657,12 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) } else { outline.deselectAll(nil) }
             return
         }
+        // The overview of the cloud connections is the Cloud storage group itself.
+        if url.scheme == RemoteLocation.scheme, url.host == nil || url.host == "" {
+            let row = outline.row(forItem: cloudRoot)
+            if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) } else { outline.deselectAll(nil) }
+            return
+        }
         for row in 0..<outline.numberOfRows {
             guard let node = outline.item(atRow: row) as? FolderNode, !node.isGroup,
                   node.url.explorerIdentity == url.explorerIdentity else { continue }
@@ -486,7 +676,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         (item as? FolderNode)?.children?.count ?? (item == nil ? roots.count : 0)
     }
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
-        guard let node = item as? FolderNode, !node.isGroup, node.savedSearch == nil, !node.url.explorerIsRoot else { return nil }
+        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.url.explorerIsRoot else { return nil }
         return FileClipboard.pasteboardWriter(for: node.url)
     }
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
@@ -501,7 +691,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             let allowed = FileDrop.allowedOperations(for: info)
             return allowed.contains(.copy) ? .copy : allowed.contains(.move) ? .move : []
         }
-        guard let node = item as? FolderNode, !node.isGroup, node.savedSearch == nil else { return [] }
+        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual else { return [] }
         outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return FileDrop.operation(for: FileDrop.readURLs(from: info), to: node.url,
                                   allowed: FileDrop.allowedOperations(for: info))
@@ -513,7 +703,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             guard !folders.isEmpty else { return false }
             return shortcuts.placeFavorites(folders, at: shortcuts.favorites.count)
         }
-        guard let node = item as? FolderNode, !node.isGroup, node.savedSearch == nil else { return false }
+        guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual else { return false }
         let urls = FileDrop.readURLs(from: info)
         let action = FileDrop.operation(for: urls, to: node.url, allowed: FileDrop.allowedOperations(for: info))
         guard action == .copy || action == .move else { return false }
@@ -564,7 +754,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        if let node = item as? FolderNode, node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.savedSearch != nil { return false }
+        if let node = item as? FolderNode, node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.isVirtual { return false }
         // Empty folders can receive new children; keep them retryable and observable.
         return (item as? FolderNode).map { $0 !== trashRoot && !$0.volumeLink } ?? false
     }
@@ -573,7 +763,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard let node = item as? FolderNode else { return false }
         // While a drag hovers the tree, only our delayed hover timer (or a pending reload) may expand.
         if outline.dragActive && !dragExpansionAllowed { return false }
-        if node === trashRoot || node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.savedSearch != nil || node.volumeLink { return false }
+        if node === trashRoot || node === mobileRoot || node === favoritesRoot || node === recentsRoot || node.isVirtual || node.volumeLink { return false }
         if node.isGroup { return true }
         if node.children != nil {
             let stale = node.url.isFileURL && node.watcher == nil
@@ -729,6 +919,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         cell.identifier = NSUserInterfaceItemIdentifier("folder")
         cell.label.stringValue = node.title
         cell.label.font = ExplorerStyle.font(.tree)
+        cell.label.textColor = .labelColor
         let icon: ExplorerIcon
         switch node.symbol {
         case "magnifyingglass", "folder.badge.gearshape": icon = .search
@@ -746,6 +937,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         case "cloud.s3": icon = .cloudOrange
         case "cloud.azure": icon = .cloudBlue
         case "cloud.gcs": icon = .cloudGreen
+        case "cloud.sftp": icon = .computer
         case "cloud.fill": icon = .cloud
         case "favorite": icon = .favorite
         case "recent": icon = .recent
@@ -756,7 +948,20 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         cell.setIconSize(side)
         cell.icon.imageScaling = .scaleProportionallyUpOrDown
         cell.icon.imageAlignment = .alignCenter
-        if node.failure == nil {
+        if let tag = node.tag {
+            cell.icon.image = Self.tagIcon(tag.color, side: side, description: node.title)
+            cell.icon.contentTintColor = nil
+        } else if node === networkRoot || node.networkServer != nil || node.networkStatus != nil {
+            let name = node === networkRoot ? "network" : node.networkServer != nil ? (node.networkServer?.model?.lowercased().contains("mac") == true ? "desktopcomputer" : "server.rack") : "info.circle"
+            let symbol = ExplorerStyle.symbol(name, description: node.title)
+            cell.icon.image = symbol?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: side * 0.7, weight: .regular)) ?? symbol
+            cell.icon.contentTintColor = .secondaryLabelColor
+            cell.label.textColor = node.networkStatus != nil ? .secondaryLabelColor : .labelColor
+        } else if node === tagsRoot {
+            let symbol = ExplorerStyle.symbol("tag", description: node.title)
+            cell.icon.image = symbol?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: side * 0.7, weight: .regular)) ?? symbol
+            cell.icon.contentTintColor = .secondaryLabelColor
+        } else if node.failure == nil {
             cell.icon.image = PremiumIcons.image(icon, side: side, description: node.title)
             cell.icon.contentTintColor = nil
         } else if Self.showsLock(node.failure) {
@@ -776,6 +981,20 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         return cell
     }
 
+    /// A coloured dot, as the Finder marks its tags; an outline for a tag without colour.
+    private static func tagIcon(_ color: FinderTagColor, side: CGFloat, description: String) -> NSImage {
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { bounds in
+            let dot = side * 0.45
+            let rect = NSRect(x: (bounds.width - dot) / 2, y: (bounds.height - dot) / 2, width: dot, height: dot)
+            let path = NSBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
+            if let fill = FinderTagStyle.nsColor(color) { fill.setFill(); path.fill() }
+            else { NSColor.secondaryLabelColor.setStroke(); path.lineWidth = 1.5; path.stroke() }
+            return true
+        }
+        image.accessibilityDescription = description
+        return image
+    }
+
     func outlineViewSelectionDidChange(_ notification: Notification) {
         onSelectionChange?(selecting)
         guard !selecting, let node = outline.item(atRow: outline.selectedRow) as? FolderNode else { return }
@@ -790,7 +1009,12 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             mobileDevices?.showWindow(nil)
             return
         }
-        if node === searchRoot { outline.expandItem(node); return }
+        if node === searchRoot || node === tagsRoot || node === networkRoot { outline.expandItem(node); return }
+        if node.networkServer != nil || node.networkStatus != nil {
+            selecting = true; outline.deselectAll(nil); selecting = false
+            activateNetwork(node)
+            return
+        }
         // As Quick access in Windows: the group opens in the list, with its folders.
         if node === favoritesRoot || node === recentsRoot {
             onNavigate?(node.url)

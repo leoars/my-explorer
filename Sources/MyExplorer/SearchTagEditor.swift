@@ -4,6 +4,8 @@ import ExplorerCore
 
 @MainActor
 enum SearchTagEditor {
+    /// Posted after tags were changed here, with the items in `urls`, so their dots are read again.
+    static let tagsChanged = Notification.Name("MyExplorer.tagsChanged")
     static func present(urls: [URL], owner: NSWindow) {
         guard !urls.isEmpty else { return }
         Task {
@@ -31,14 +33,15 @@ enum SearchTagEditor {
                 guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
                 let tag = field.stringValue
                 let add = response == .alertFirstButtonReturn
-                let failures = await Task.detached(priority: .userInitiated) {
-                    var failures: [String] = []
-                    for url in urls {
-                        do { try FinderTags.change(tag, add: add, at: url) }
-                        catch { failures.append(url.path + " — " + error.localizedDescription) }
-                    }
-                    return failures
-                }.value
+                let color = add ? FinderTagStyle.color(forNew: tag) : .none
+                // One item at a time, through the operations gate: a copy of an item under way
+                // checks its attributes, so its tags wait for it.
+                var failures: [String] = []
+                for url in urls {
+                    do { try await AppAutomation.commands.changeTag(tag, add: add, color: color, at: url) }
+                    catch { failures.append(url.path + " — " + error.localizedDescription) }
+                }
+                NotificationCenter.default.post(name: Self.tagsChanged, object: nil, userInfo: ["urls": urls])
                 if !failures.isEmpty { showError(failures.joined(separator: "\n"), owner: owner) }
             } catch { showError(error.localizedDescription, owner: owner) }
         }

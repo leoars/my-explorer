@@ -64,6 +64,60 @@ final class OperationGateTests: XCTestCase, @unchecked Sendable {
         let idle = await gate.isIdle
         XCTAssertTrue(idle)
     }
+    /// Properties' Locked and Comments wait for a copy of the same item that is under way.
+    func testFinderFieldsWaitForACopyOfTheItem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FinderFieldsGate-\(UUID().uuidString)")
+        let target = root.appendingPathComponent("Target")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let item = root.appendingPathComponent("item.bin")
+        try Data(repeating: 7, count: 4 << 20).write(to: item)
+        var info = stat(); lstat(item.path, &info)
+        let files = SharedFileOperations(clientFactory: { _ in throw CloudFailure(.invalidConfiguration) })
+        let control = LocalTransferControl()
+        control.pause()
+        let copy = Task { try await files.transferLocal([item], to: target, move: false, resolveConflict: { _ in .cancel }, control: control) }
+        try await Task.sleep(for: .milliseconds(200))
+        // Automation is told the item is busy; the window waits for its turn.
+        do { try await files.setFinderFields(item, locked: true, comment: nil, inode: info.st_ino, device: info.st_dev); XCTFail("Expected busy") }
+        catch let error as AutomationError { XCTAssertEqual(error, .busy) }
+        XCTAssertFalse(FinderMetadata.isLocked(item))
+        let waiting = Task { try await files.waitingForTurn.setFinderFields(item, locked: nil, comment: "after the copy", inode: info.st_ino, device: info.st_dev) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(FinderMetadata.comment(item), "")
+        control.resume()
+        _ = try await copy.value
+        try await waiting.value
+        XCTAssertEqual(FinderMetadata.comment(item), "after the copy")
+        await files.clearLocalTransferHistory()
+    }
+
+    func testTagChangesWaitForACopyOfTheItem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TagGate-\(UUID().uuidString)")
+        let target = root.appendingPathComponent("Target")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let item = root.appendingPathComponent("item.bin")
+        try Data(repeating: 7, count: 4 << 20).write(to: item)
+        let files = SharedFileOperations(clientFactory: { _ in throw CloudFailure(.invalidConfiguration) })
+        let control = LocalTransferControl()
+        control.pause()
+        let copy = Task { try await files.transferLocal([item], to: target, move: false, resolveConflict: { _ in .cancel }, control: control) }
+        try await Task.sleep(for: .milliseconds(200))
+        do { try await files.changeTag("Projeto", add: true, color: .blue, at: item); XCTFail("Expected busy") }
+        catch let error as AutomationError { XCTAssertEqual(error, .busy) }
+        XCTAssertEqual(try FinderTags.readDetailed(item), [])
+        let waiting = Task { try await files.waitingForTurn.changeTag("Projeto", add: true, color: .blue, at: item) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(try FinderTags.readDetailed(item), [])
+        control.resume()
+        _ = try await copy.value
+        try await waiting.value
+        XCTAssertEqual(try FinderTags.readDetailed(item), [FinderTag(name: "Projeto", color: .blue)])
+        // The copy was made before the tag, and checked without it.
+        XCTAssertEqual(try FinderTags.readDetailed(target.appendingPathComponent("item.bin")), [])
+        await files.clearLocalTransferHistory()
+    }
 }
 
 private actor GateLog {
@@ -87,4 +141,5 @@ private actor GateLog {
         released.insert(name)
         holds.removeValue(forKey: name)?.resume()
     }
+
 }

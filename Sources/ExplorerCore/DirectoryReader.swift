@@ -2,7 +2,9 @@
 import Foundation
 
 public struct FileEntry: Identifiable, Equatable, Sendable {
-    public var id: String { url.explorerIdentity }
+    /// The item's identity (`url.explorerIdentity`), worked out once: lists of tens of thousands
+    /// of items ask for it again and again.
+    public let id: String
     public let url: URL
     public let name: String
     public let isDirectory: Bool
@@ -23,7 +25,7 @@ public struct FileEntry: Identifiable, Equatable, Sendable {
                 canRemoveICloudDownload: Bool = false) {
         self.canRemoveICloudDownload = canRemoveICloudDownload
         self.iCloudAvailability = iCloudAvailability
-        self.url = url; self.name = name; self.isDirectory = isDirectory
+        self.url = url; self.id = url.explorerIdentity; self.name = name; self.isDirectory = isDirectory
         self.secureFolderURL = secureFolderURL ?? (isDirectory && SecureFolderService.isVault(url) ? url : nil)
         self.isPackage = isPackage; self.isSymbolicLink = isSymbolicLink; self.isAlias = isAlias
         self.size = size; self.modified = modified; self.kind = kind

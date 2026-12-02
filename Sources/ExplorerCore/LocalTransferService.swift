@@ -244,6 +244,11 @@ public actor LocalTransferService {
             }
         }
         let target = destination, before = original
+        // A locked item (or one inside a moved folder) cannot be renamed or taken away: the move is
+        // refused before anything changes. A copy is fine: see unlockStage.
+        if move, source.snapshot.entries.values.contains(where: { $0.flags & LocalTransferFS.userLock != 0 }) {
+            throw LocalTransferFailure(.locked)
+        }
         var parentInfo = stat()
         guard stat(target.deletingLastPathComponent().path, &parentInfo) == 0 else { throw LocalTransferFailure(.invalidDestination) }
         let direct = move && source.snapshot.entries[""]?.device == UInt64(parentInfo.st_dev)
@@ -285,6 +290,9 @@ public actor LocalTransferService {
                                                  finalDestination: target)
                 }
             }
+            // The copy keeps the original's lock, which would stop its own publication: the staged
+            // copy (made by this operation) is unlocked here and locked again once in place.
+            let locks = try await Self.worker(control) { try LocalTransferFS.unlockStage(stage) }
             let kept = skipped
             if move, !kept.isEmpty, let sourceRoot = roots.source {
                 try await Self.worker(control) {
@@ -295,7 +303,7 @@ public actor LocalTransferService {
             let action = try await Self.worker(control) {
                 try parent.validate()
                 return try LocalTransferFS.publish(source: source, destination: target, original: before,
-                    roots: roots, move: move, hasRemaining: !kept.isEmpty, control: control, hooks: hooks)
+                    roots: roots, move: move, hasRemaining: !kept.isEmpty, locks: locks, control: control, hooks: hooks)
             }
             published = true
             return action
@@ -443,9 +451,9 @@ private struct LocalTransferNode: Equatable, Sendable {
     let changedNanos: Int64
     let digest: Data
     let attributes: LocalTransferAttributes
-    func equivalentForRebase(_ other: Self) -> Bool {
+    func equivalentForRebase(_ other: Self, ignoringFlags ignored: UInt32 = 0) -> Bool {
         device == other.device && inode == other.inode && type == other.type && mode == other.mode && uid == other.uid && gid == other.gid
-        && flags == other.flags && size == other.size && digest == other.digest && attributes == other.attributes
+        && flags & ~ignored == other.flags & ~ignored && size == other.size && digest == other.digest && attributes == other.attributes
         && (type == S_IFDIR || (modifiedSeconds == other.modifiedSeconds && modifiedNanos == other.modifiedNanos))
     }
 }
@@ -453,9 +461,9 @@ private struct LocalTransferSnapshot: Equatable, Sendable {
     let entries: [String: LocalTransferNode]
     var isDirectory: Bool { entries[""]?.type == S_IFDIR }
     var bytes: Int64 { entries.values.reduce(0) { $0 + ($1.type == S_IFREG ? $1.size : 0) } }
-    func equivalentForRebase(_ other: Self) -> Bool {
+    func equivalentForRebase(_ other: Self, ignoringFlags ignored: UInt32 = 0) -> Bool {
         entries.keys.count == other.entries.keys.count && entries.allSatisfy { name, node in
-            other.entries[name].map(node.equivalentForRebase) == true
+            other.entries[name].map { node.equivalentForRebase($0, ignoringFlags: ignored) } == true
         }
     }
     func samePayload(_ other: Self) -> Bool {
@@ -637,6 +645,36 @@ private enum LocalTransferFS {
         try? FileManager.default.removeItem(at: roots.destination)
         if let source = roots.source { try? FileManager.default.removeItem(at: source) }
     }
+    static let userLock = UInt32(UF_IMMUTABLE)
+    /// Takes the person's lock off the items of a tree this operation made (a staged copy, or its
+    /// own published copy on Undo) and returns where it was, deepest first. `onlyAt` limits it to
+    /// those places.
+    @discardableResult
+    static func unlockStage(_ root: URL, onlyAt places: [String]? = nil) throws -> [String] {
+        var locked: [String] = []
+        func walk(_ url: URL, _ relative: String) throws {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { throw LocalTransferFailure(.changed) }
+            if info.st_mode & S_IFMT == S_IFDIR {
+                for name in try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() {
+                    try walk(url.appendingPathComponent(name), relative.isEmpty ? name : relative + "/" + name)
+                }
+            }
+            guard info.st_flags & userLock != 0, places?.contains(relative) ?? true else { return }
+            guard lchflags(url.path, info.st_flags & ~userLock) == 0 else { throw LocalTransferFailure(.io) }
+            locked.append(relative)
+        }
+        try walk(root, "")
+        return locked
+    }
+    /// Locks again, deepest first, what `unlockStage` unlocked.
+    static func lock(_ root: URL, _ places: [String]) throws {
+        for relative in places {
+            let url = relative.isEmpty ? root : root.appendingPathComponent(relative)
+            var info = stat()
+            guard lstat(url.path, &info) == 0, lchflags(url.path, info.st_flags | userLock) == 0 else { throw LocalTransferFailure(.io) }
+        }
+    }
     static func makeDirectoryWritable(_ url: URL) throws {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw LocalTransferFailure(.changed) }
@@ -752,7 +790,7 @@ private enum LocalTransferFS {
         return current
     }
     static func publish(source: LocalTransferSource, destination: URL, original: LocalTransferSnapshot?,
-                        roots: LocalTransferRoots, move moving: Bool, hasRemaining: Bool,
+                        roots: LocalTransferRoots, move moving: Bool, hasRemaining: Bool, locks: [String] = [],
                         control: LocalTransferControl, hooks: LocalTransferHooks) throws -> LocalTransferAction {
         try control.checkpoint()
         try source.parent.validate()
@@ -777,13 +815,19 @@ private enum LocalTransferFS {
                 if let remainingURL, let remaining { try move(remainingURL, to: source.url, expected: remaining, log: &log, hooks: hooks) }
             }
             hooks.beforeRecord?(destination) // Record only the verified committed contents, even if Cancel just arrived.
+            // In place: the items that were locked are locked again, deepest first, and the record is
+            // the published copy as it now is (the same as the staged one but for the lock).
+            try lock(destination, locks)
+            let output = try snapshot(destination, control: LocalTransferControl())
+            guard output.equivalentForRebase(stageContents, ignoringFlags: userLock) else { throw LocalTransferFailure(.changed) }
             return LocalTransferAction(source: source.url, destination: destination, destinationParent: parent,
                 sourceParent: source.parent, roots: roots, destinationBackup: destinationBackup, sourceBackup: sourceBackup, directMove: false,
-                output: try snapshotForRecord(destination, expected: stageContents),
+                output: output,
                 originalDestination: try destinationBackup.flatMap { url in try original.map { try snapshotForRecord(url, expected: $0) } },
                 originalSource: try sourceBackup.map { try snapshotForRecord($0, expected: source.snapshot) },
                 remainingSource: moving ? try remaining.map { try snapshotForRecord(source.url, expected: $0) } : nil)
         } catch {
+            _ = try? unlockStage(destination, onlyAt: locks)
             try rollback(log, roots: roots)
             throw error
         }
@@ -843,7 +887,16 @@ private enum LocalTransferFS {
             if action.directMove {
                 try move(action.destination, to: action.source, expected: action.output, log: &log, hooks: hooks)
             } else {
-                try move(action.destination, to: action.roots.destination.appendingPathComponent("undo-output"), expected: action.output, log: &log, hooks: hooks)
+                // The copy this operation made, checked against its record: a lock it was given back
+                // after publication comes off so that it can be taken away.
+                var output = action.output
+                if output.entries.values.contains(where: { $0.flags & userLock != 0 }) {
+                    try requireSnapshot(action.destination, action.output, control: control)
+                    _ = try unlockStage(action.destination)
+                    output = try snapshot(action.destination, control: control)
+                    guard output.equivalentForRebase(action.output, ignoringFlags: userLock) else { throw LocalTransferFailure(.changed) }
+                }
+                try move(action.destination, to: action.roots.destination.appendingPathComponent("undo-output"), expected: output, log: &log, hooks: hooks)
             }
             if let backup = action.destinationBackup, let original = action.originalDestination {
                 try move(backup, to: action.destination, expected: original, log: &log, hooks: hooks)

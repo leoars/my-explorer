@@ -70,7 +70,7 @@ final class SystemVolumeController: NSObject {
         alert.messageText = L10n.text("server.connect")
         alert.informativeText = L10n.text("server.address")
         let field = NSComboBox(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
-        field.placeholderString = "smb://server/share"
+        field.placeholderString = "smb:// · nfs:// · https:// · ftp://"
         field.setAccessibilityLabel(alert.informativeText)
         field.addItems(withObjectValues: recentServers)
         alert.accessoryView = field
@@ -83,13 +83,65 @@ final class SystemVolumeController: NSObject {
     }
 
     private var recentServers: [String] {
-        (UserDefaults.standard.stringArray(forKey: recentKey) ?? []).compactMap { SMBAddress.parse($0)?.absoluteString }
+        (Self.defaults.stringArray(forKey: recentKey) ?? []).compactMap { ServerAddress.parse($0)?.url.absoluteString }
     }
 
+    // Smoke test only: the mount is recorded instead of asked of the system, the messages shown
+    // are kept, and the FTP question is answered.
+    static var mountForSmoke: ((URL) -> Void)?
+    /// Where the recent servers are kept: the app's preferences, or the smoke test's own suite.
+    static var defaults: UserDefaults = .standard
+    static var ftpAnswerForSmoke: Bool?
+    /// Smoke test only: mount as a guest without the system's sign-in window, which nobody answers there.
+    static var guestForSmoke = false
+    private(set) var lastMessageForSmoke: String?
+
+    /// Go › Connect to Server: SMB, NFS, WebDAV and FTP, as the system mounts them; SFTP opens the
+    /// app's own connection, filled in. AFP (which macOS no longer has) is explained, and FTP asked
+    /// about once per server, since it mounts read-only and unencrypted.
     func connect(_ text: String) {
-        guard let url = SMBAddress.parse(text) else { inform(L10n.text("server.address")); return }
+        let address: ServerAddress
+        switch ServerAddress.check(text) {
+        case .accepted(let accepted): address = accepted
+        case .unsupported(.afp): inform(L10n.text("server.afp")); return
+        case .sftp(let sftp):
+            // Not mounted by the system: the app's own connection, filled in from the address.
+            lastMessageForSmoke = "sftp:" + sftp.host
+            browser?.onConnectSFTP?(sftp); return
+        case .invalid: inform(L10n.text("server.address")); return
+        }
         guard mountRequest == nil else { inform(L10n.text("server.connecting")); return }
+        if address.kind.isReadOnlyUnencrypted, !recentServers.contains(address.url.absoluteString) {
+            if let answer = Self.ftpAnswerForSmoke {
+                lastMessageForSmoke = L10n.format("server.ftp_warning", address.url.host ?? "")
+                if answer { mount(address.url) }
+                return
+            }
+            guard let window = browser?.window, window.isVisible else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = L10n.format("server.ftp_warning", address.url.host ?? "")
+            alert.informativeText = L10n.text("server.ftp_detail")
+            alert.addButton(withTitle: L10n.text("server.connect"))
+            alert.addButton(withTitle: L10n.text("dialog.cancel"))
+            alert.beginSheetModal(for: window) { [weak self] response in
+                if response == .alertFirstButtonReturn { self?.mount(address.url) }
+            }
+            return
+        }
+        mount(address.url)
+    }
+
+    private func remember(_ url: URL) {
+        let recent = [url.absoluteString] + recentServers.filter { $0 != url.absoluteString }
+        Self.defaults.set(Array(recent.prefix(10)), forKey: recentKey)
+    }
+
+    private func mount(_ url: URL) {
+        guard mountRequest == nil else { inform(L10n.text("server.connecting")); return }
+        if let record = Self.mountForSmoke { record(url); remember(url); return }
         let options = NSMutableDictionary(dictionary: [kNAUIOptionKey as String: kNAUIOptionAllowUI])
+        if Self.guestForSmoke { options[kNAUIOptionKey as String] = kNAUIOptionNoUI; options[kNetFSUseGuestKey as String] = true }
         let result = NetFSMountURLAsync(url as CFURL, nil, nil, nil, options, nil, &mountRequest, .main) {
             [weak self] status, request, paths in
             MainActor.assumeIsolated {
@@ -102,8 +154,7 @@ final class SystemVolumeController: NSObject {
                     self.reportConnectionError(status, server: url)
                     return
                 }
-                let recent = [url.absoluteString] + self.recentServers.filter { $0 != url.absoluteString }
-                UserDefaults.standard.set(Array(recent.prefix(10)), forKey: self.recentKey)
+                self.remember(url)
                 self.browser?.tree.refresh()
                 for mount in mounts { self.browser?.addTab(at: mount) }
             }
@@ -117,7 +168,7 @@ final class SystemVolumeController: NSObject {
             guard let remote = try? mount.resourceValues(forKeys: [key]).volumeURLForRemounting,
                   var parts = URLComponents(url: remote, resolvingAgainstBaseURL: false) else { return false }
             parts.user = nil; parts.password = nil
-            return parts.url.flatMap { SMBAddress.parse($0.absoluteString) } == server
+            return parts.url.flatMap { ServerAddress.parse($0.absoluteString)?.url } == server
         }
     }
 
@@ -142,6 +193,7 @@ final class SystemVolumeController: NSObject {
     }
 
     private func inform(_ text: String) {
+        lastMessageForSmoke = text
         guard let window = browser?.window, window.isVisible else { return }
         let alert = NSAlert()
         alert.messageText = text

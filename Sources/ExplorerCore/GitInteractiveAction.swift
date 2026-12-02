@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-/// Explicit interactive actions run in Terminal so Git can use the owner's
-/// credential helpers, signing agent, hooks and editor. Badge reads stay isolated.
+/// Explicit interactive actions. In the direct version they run in Terminal by default, so Git can
+/// use the owner's credential helpers, signing agent, hooks and editor. In the App Store version
+/// (and in the direct one when the person chooses it) the same script runs inside the app
+/// (`GitScriptRunner`): a script the sandboxed app writes is quarantined and Gatekeeper refuses
+/// to run it in Terminal (docs/APP-STORE.md, delivery G). Badge reads stay isolated.
 public enum GitInteractiveAction: String, CaseIterable, Sendable {
     case stage, unstage, commit, createBranch, switchBranch, fetch, pull, push
 
+    /// Where the script runs. Inside the app the confirmation is a line with a marker that only
+    /// this run knows (the app shows the preview and answers), and Git uses only the identity in
+    /// its configuration: never the automatic one built from the account and host names.
+    public enum Mode: Sendable, Equatable {
+        case terminal
+        case app(marker: String)
+    }
+
     public func script(root: URL, paths: [String], executable: URL, value: String,
-                       confirmation: String, changed: String) throws -> String {
+                       confirmation: String, changed: String, mode: Mode = .terminal) throws -> String {
         func quote(_ value: String) -> String {
             "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }
@@ -17,14 +28,25 @@ public enum GitInteractiveAction: String, CaseIterable, Sendable {
                       .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }
               }) else { throw GitInspectionIssue.invalidOutput }
         let targets = (paths.isEmpty ? ["."] : paths).map(quote).joined(separator: " ")
+        let gitOptions: String, confirm: String
+        switch mode {
+        case .terminal:
+            gitOptions = "--literal-pathspecs"
+            confirm = "confirm() { printf '%s [OK] ' \(quote(confirmation)); IFS= read -r answer && test \"$answer\" = OK; }"
+        case .app(let marker):
+            guard !marker.isEmpty, marker.unicodeScalars.allSatisfy({ $0.properties.isAlphabetic || $0.properties.numericType != nil || $0 == "-" || $0 == "\u{1E}" })
+            else { throw GitInspectionIssue.invalidOutput }
+            gitOptions = "--literal-pathspecs -c core.fsmonitor=false -c user.useConfigOnly=true"
+            confirm = "confirm() { printf '\\n%s\\n' \(quote(marker)); IFS= read -r answer && test \"$answer\" = OK; }"
+        }
         let prelude = """
         #!/bin/sh
         set -eu
         cd -P -- \(quote(root.path))
-        git() { \(quote(executable.path)) --literal-pathspecs "$@"; }
+        git() { \(quote(executable.path)) \(gitOptions) "$@"; }
         test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
         reject() { printf '%s\\n' \(quote(changed)) >&2; exit 1; }
-        confirm() { printf '%s [OK] ' \(quote(confirmation)); IFS= read -r answer && test "$answer" = OK; }
+        \(confirm)
         value=\(quote(value))
         """
         let body: String

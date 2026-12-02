@@ -22,29 +22,25 @@ public final class AutomationBroker: @unchecked Sendable {
     }
     public func start() throws {
         let parent = socketURL.deletingLastPathComponent()
-        if !FileManager.default.fileExists(atPath: parent.path) { try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        if !FileManager.default.fileExists(atPath: parent.path) { try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
         var info = Darwin.stat()
         guard lstat(parent.path, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o077 == 0 else { throw AutomationError.forbidden }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw AutomationError.io }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let path = Array(socketURL.path.utf8) + [0]
-        guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { close(fd); throw AutomationError.invalidArguments }
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in buffer.copyBytes(from: path) }
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        // A path over the 104 bytes of sun_path is bound relative to its folder (UnixSocketAddress).
+        guard socketURL.lastPathComponent.utf8.count < UnixSocketAddress.capacity else { close(fd); throw AutomationError.invalidArguments }
         // Never unlink a live listener or a non-socket supplied at this path.
         if lstat(socketURL.path, &info) == 0 {
             guard info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFSOCK else { close(fd); throw AutomationError.forbidden }
             let probe = socket(AF_UNIX, SOCK_STREAM, 0)
             _ = fcntl(probe, F_SETFL, O_NONBLOCK)
-            let connected = withUnsafePointer(to: &address) { pointer in pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+            let connected = UnixSocketAddress.with(path: socketURL.path) { connect(probe, $0, $1) }
             let connectionError = errno
             close(probe)
             guard connected != 0, connectionError == ECONNREFUSED else { close(fd); throw AutomationError.busy }
             unlink(socketURL.path)
         }
-        let result = withUnsafePointer(to: &address) { pointer in pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        let result = UnixSocketAddress.with(path: socketURL.path) { bind(fd, $0, $1) }
         guard result == 0, chmod(socketURL.path, 0o600) == 0, listen(fd, 8) == 0 else { close(fd); throw AutomationError.io }
         lock.withLock { listener = fd }
         DispatchQueue.global(qos: .utility).async { [self] in

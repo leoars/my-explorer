@@ -2,4 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
     <key>com.apple.security.device.camera</key><true/>
+    <!-- The folder the automation socket and client files share with the helper (docs/APP-STORE.md, delivery A). -->
+    <key>com.apple.security.application-groups</key><array><string>GV4SHC87M4.io.github.leoars.myexplorer</string></array>
 </dict></plist>

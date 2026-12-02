@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#if !APP_STORE
 import AppKit
 import ExplorerAutomation
 import ExplorerCore
@@ -72,7 +71,9 @@ final class AutomationSettingsController: DialogWindowController {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     private func refresh() async {
-        guard let service = AppAutomation.shared.service else { status.stringValue = L10n.text("automation.error"); return }
+        guard let service = AppAutomation.shared.service else {
+            status.stringValue = L10n.text(AppAutomation.shared.isAvailable ? "automation.error" : "automation.unavailable"); return
+        }
         enabled.state = await service.isEnabled() ? .on : .off
         grants = await service.grants()
         clients.removeAllItems(); clients.addItems(withTitles: grants.map(\.name))
@@ -84,13 +85,18 @@ final class AutomationSettingsController: DialogWindowController {
     @objc private func chooseRoot(_ sender: Any?) {
         guard let window else { return }
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
-        panel.beginSheetModal(for: window) { result in if result == .OK { self.root = panel.url; self.rootLabel.stringValue = panel.url?.path ?? "—" } }
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url else { return }
+            // In the App Store version the chosen folder becomes a folder grant (Folder Access).
+            AppAutomation.shared.folderAccess.adopt(url)
+            self.root = url; self.rootLabel.stringValue = url.path
+        }
     }
     @objc private func revokeAccess(_ sender: Any?) {
         let index = clients.indexOfSelectedItem
         guard grants.indices.contains(index) else { return }
         let id = grants[index].id
-        Task { do { try await AppAutomation.shared.service?.revoke(id); await refresh() } catch { status.stringValue = L10n.text("automation.error") } }
+        Task { do { try await AppAutomation.shared.revoke(id); await refresh() } catch { status.stringValue = L10n.text("automation.error") } }
     }
     @objc private func createAccess(_ sender: NSButton) {
         let operations = Set(permissions.filter { $0.value.state == .on }.keys)
@@ -102,8 +108,9 @@ final class AutomationSettingsController: DialogWindowController {
             do {
                 let url = try await AppAutomation.shared.createAccess(name: name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), root: root, connection: cloud, prefix: prefix.stringValue, operations: operations, recursive: recursive.state == .on)
                 status.stringValue = L10n.format("automation.created", url.path); await refresh()
-            } catch { status.stringValue = L10n.text("automation.error") }
+            } catch AutomationError.forbidden { status.stringValue = L10n.text("automation.outside_grants") }
+            catch AutomationError.unavailable { status.stringValue = L10n.text("automation.unavailable") }
+            catch { status.stringValue = L10n.text("automation.error") }
         }
     }
 }
-#endif

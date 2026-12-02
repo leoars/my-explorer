@@ -116,6 +116,11 @@ public struct SharedFileOperations: Sendable {
     private func gate<T: Sendable>(_ scope: OperationScope, _ operation: @Sendable () async throws -> T) async throws -> T {
         try await gate.run(scope, waitsForTurn: waitsForTurn, operation)
     }
+    /// Runs an operation of the app's own (on an SFTP server) through the same gate, so that it
+    /// waits for, or refuses, the operations on the same items.
+    public func guarded<T: Sendable>(reading: [URL] = [], writing: [URL] = [], _ operation: @Sendable () async throws -> T) async throws -> T {
+        try await gate(OperationScope(reading: reading, writing: writing), operation)
+    }
     private static func targets(_ sources: [URL], in destination: URL) -> [URL] {
         sources.map { destination.appendingPathComponent($0.lastPathComponent) }
     }
@@ -434,6 +439,45 @@ public struct SharedFileOperations: Sendable {
     public func rename(_ url: URL, to name: String) async throws -> URL {
         try await gate(OperationScope(writing: [url, url.deletingLastPathComponent().appendingPathComponent(name)])) {
             try await FileMutationService().rename(url, to: name)
+        }
+    }
+    /// Properties' Locked and Comments, under the gate of the item: a copy or move of it under way
+    /// must not see it change halfway.
+    public func setFinderFields(_ url: URL, locked: Bool?, comment: String?, inode: UInt64, device: Int32) async throws {
+        try await gate(OperationScope(writing: [url])) {
+            try await Task.detached(priority: .userInitiated) {
+                try FinderMetadata.apply(url, locked: locked, comment: comment, inode: inode, device: device)
+            }.value
+        }
+    }
+    /// One Finder tag added to or taken off an item, under the gate: a copy of the item checks its
+    /// extended attributes, so a tag must not change under it.
+    public func changeTag(_ tag: String, add: Bool, color: FinderTagColor = .none, at url: URL) async throws {
+        try await gate(OperationScope(writing: [url])) {
+            try await Task.detached(priority: .userInitiated) {
+                try FinderTags.change(tag, add: add, at: url, color: color)
+            }.value
+        }
+    }
+    /// Several items renamed at once, under the gate of the names they leave and take.
+    public func renameBatch(_ plan: BatchRenamePlan) async throws -> [URL] {
+        try await gate(OperationScope(writing: plan.changes.map(\.source) + plan.changes.map(\.target))) {
+            // Off the actor and the main thread, as single renames are, and not begun once cancelled.
+            if Task.isCancelled { throw FileMutationFailure(.cancelled) }
+            let worker = Task.detached(priority: .userInitiated) {
+                if Task.isCancelled { throw FileMutationFailure(.cancelled) }
+                return try BatchRename.run(plan)
+            }
+            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        }
+    }
+    /// Shortcuts next to each item, under the same gate as the other changes to those folders.
+    public func makeAliases(_ urls: [URL], format: String) async throws -> [URL] {
+        // The names the shortcuts will take, not their folders: writing a folder would wait for
+        // anything under way inside or above it. A "(2)" collision is still kept safe by RENAME_EXCL.
+        let names = urls.map { $0.deletingLastPathComponent().appendingPathComponent(FileAlias.aliasName(for: $0, format: format)) }
+        return try await gate(OperationScope(reading: urls, writing: names)) {
+            try urls.map { try FileAlias.makeAlias(of: $0, format: format) }
         }
     }
     public func newFolder(in url: URL, name: String) async throws -> URL {

@@ -3,8 +3,11 @@ import CryptoKit
 import Darwin
 import Foundation
 
-public enum SecureFolderDiskError: Error {
+public enum SecureFolderDiskError: Error, Equatable {
     case unsupportedLocation, unsupportedItem, sourceChanged, verificationFailed
+    /// In a place iCloud (or another provider) keeps in sync: the Desktop and Documents with
+    /// iCloud, iCloud Drive, a CloudStorage folder.
+    case synchronizedLocation
     case diskUtilityFailed(Int32), recoveryRequired(URL)
 }
 
@@ -32,6 +35,7 @@ enum SecureFolderDisk {
         guard source.isFileURL, !secret.isEmpty, !metadata.isEmpty else {
             throw SecureFolderDiskError.unsupportedLocation
         }
+        try checkLocation(source)
         let folder = source.standardizedFileURL
         let parent = folder.deletingLastPathComponent()
         let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
@@ -298,6 +302,27 @@ enum SecureFolderDisk {
             hash.update(data: data)
         }
         return hash.finalize()
+    }
+
+    /// Whether a folder may become a protected folder, by where it is: asked before any
+    /// password, so that nothing is typed for a folder that cannot be protected.
+    static func checkLocation(_ source: URL) throws {
+        guard source.isFileURL else { throw SecureFolderDiskError.unsupportedLocation }
+        let folder = source.standardizedFileURL
+        let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
+        let library = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library")
+        for name in ["CloudStorage", "Mobile Documents"] {
+            if resolved.pathComponents.starts(with: library.appendingPathComponent(name).resolvingSymlinksInPath().pathComponents) {
+                throw SecureFolderDiskError.synchronizedLocation
+            }
+        }
+        // The Desktop and Documents kept by iCloud, or anything else a provider syncs.
+        if fm.isUbiquitousItem(at: folder) { throw SecureFolderDiskError.synchronizedLocation }
+        let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().pathComponents
+        guard !home.starts(with: resolved.pathComponents), folder.pathExtension != "myexplorervault",
+              !resolved.pathComponents.contains(where: { $0.lowercased().hasSuffix(".myexplorervault") }) else {
+            throw SecureFolderDiskError.unsupportedLocation
+        }
     }
 
     private static func inventory(_ root: URL) throws -> [String: Record] {

@@ -102,6 +102,22 @@ public final class FolderGrantStore {
         return grant
     }
 
+    /// Whether a folder handed over from outside (the Dock, `open -a`) needs a grant of its own:
+    /// not when a granted folder already holds it.
+    public func needsGrant(for folder: URL) -> Bool { !covers(folder) }
+
+    /// Keeps a folder handed over from outside, whose access the system already gave with it, unless
+    /// a grant already covers it (the list in Folder Access does not grow for nothing). Returns the
+    /// new grant, or nil when none was needed.
+    @discardableResult
+    public func adopt(_ folder: URL) throws -> FolderGrant? {
+        guard needsGrant(for: folder) else { return nil }
+        return try add(folder)
+    }
+
+    /// Where a grant's bookmark points now.
+    public func resolve(_ grant: FolderGrant) throws -> URL { try bookmarks.resolve(grant.bookmark).url }
+
     public func remove(path: String) {
         let path = Self.normalized(path)
         grants.removeAll { $0.path == path }

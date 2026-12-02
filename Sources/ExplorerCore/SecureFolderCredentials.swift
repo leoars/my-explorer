@@ -74,6 +74,12 @@ struct SecureFolderMasterCredential: Codable {
     func changingPassword(from oldPassword: String, to newPassword: String) throws -> Self {
         try Self(key: recoveryKey(password: oldPassword), password: newPassword)
     }
+
+    /// A public name of the recovery key (a digest; the key is 256 random bits), so that the
+    /// master a folder is bound to can be told without any password.
+    static func keyID(_ key: SymmetricKey) -> String {
+        key.withUnsafeBytes { SHA256.hash(data: Data($0)) }.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 struct SecureFolderCredentials: Codable {
@@ -103,6 +109,19 @@ struct SecureFolderCredentials: Codable {
             AES.GCM.SealedBox(combined: recovery), using: recoveryKey,
             authenticating: Self.context(id, slot: "recovery")
         )
+    }
+
+    private init(id: UUID, folder: SecureFolderPasswordEnvelope, recovery: Data) {
+        self.id = id; self.folder = folder; self.recovery = recovery
+    }
+
+    /// The same folder password, its recovery entry sealed for another master's key: the folder's
+    /// secret (and so its encrypted image) does not change.
+    func rebinding(secret: Data, to recoveryKey: SymmetricKey) throws -> Self {
+        guard let combined = try AES.GCM.seal(secret, using: recoveryKey, authenticating: Self.context(id, slot: "recovery")).combined else {
+            throw SecureFolderCredentialError.keyDerivationFailed
+        }
+        return Self(id: id, folder: folder, recovery: combined)
     }
 
     func resettingPassword(to newPassword: String, recoveryKey: SymmetricKey) throws -> Self {

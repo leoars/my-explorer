@@ -32,7 +32,7 @@ final class CloudPaginationTests: XCTestCase, @unchecked Sendable {
     }
 
     func testInvalidPageSizesAreRejectedBeforeTransport() async throws {
-        for provider in CloudProvider.allCases {
+        for provider in CloudProvider.allCases where provider != .sftp {
             let transport = PaginationTransport()
             let client = try CloudStorageClient(connection: connection(provider), credentials: credentials, transport: transport)
             for size in [Int.min, -1, 0, 1001, Int.max] {

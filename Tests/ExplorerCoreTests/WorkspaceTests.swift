@@ -259,6 +259,59 @@ final class WorkspaceTests: XCTestCase {
         let count = await reader.count; XCTAssertEqual(count, 4)
     }
 
+    func testInitialSelectionIsAppliedOnFirstLoad() async {
+        let workspace = ExplorerWorkspace(reader: ImmediateReader())
+        let root = URL(fileURLWithPath: "/fixture")
+        let tab = workspace.addTab(at: root, initialSelection: ["/fixture/notes.txt"])
+        await waitUntilLoaded(tab.session)
+        XCTAssertEqual(tab.session.history.current.selectedPaths, ["/fixture/notes.txt"])
+    }
+
+    func testDeferredTabKeepsInitialSelectionUntilSelected() async {
+        let workspace = ExplorerWorkspace(reader: ImmediateReader())
+        let first = workspace.addTab(at: URL(fileURLWithPath: "/a"))
+        let second = workspace.addTab(at: URL(fileURLWithPath: "/fixture"), select: false, startLoading: false,
+                                      initialSelection: ["/fixture/notes.txt"])
+        XCTAssertTrue(second.pendingInitialLoad)
+        workspace.select(second.id)
+        await waitUntilLoaded(second.session)
+        XCTAssertEqual(second.session.history.current.selectedPaths, ["/fixture/notes.txt"])
+        XCTAssertNotEqual(first.id, second.id)
+    }
+
+    /// A reload (a refresh, or a change seen by the watcher) that replaces the first reading of a
+    /// tab opened with a selection keeps that selection.
+    func testReloadDuringInitialLoadKeepsAskedSelection() async {
+        let reader = QueuedReader()
+        let workspace = ExplorerWorkspace(reader: reader)
+        let tab = workspace.addTab(at: URL(fileURLWithPath: "/a"), initialSelection: ["/a/x.txt"])
+        await reader.waitForCount(1)
+        tab.session.navigate(.reload)
+        await reader.waitForCount(2)
+        await reader.complete(0, name: "x.txt")
+        await reader.complete(1, name: "x.txt")
+        await waitUntilLoaded(tab.session)
+        XCTAssertEqual(tab.session.history.current.selectedPaths, ["/a/x.txt"])
+        // Once that reading is done, a later reload no longer brings it back.
+        tab.session.remember(selection: [], scrollOffset: 0)
+        tab.session.navigate(.reload)
+        await reader.waitForCount(3)
+        await reader.complete(2, name: "x.txt")
+        await waitUntilLoaded(tab.session)
+        XCTAssertTrue(tab.session.history.current.selectedPaths.isEmpty)
+    }
+
+    func testTabShowingPrefersTheActiveTab() {
+        let workspace = ExplorerWorkspace(reader: ImmediateReader())
+        let a1 = workspace.addTab(at: URL(fileURLWithPath: "/a"))
+        _ = workspace.addTab(at: URL(fileURLWithPath: "/b"))
+        let a2 = workspace.addTab(at: URL(fileURLWithPath: "/a/"))
+        XCTAssertEqual(workspace.tab(showing: URL(fileURLWithPath: "/a"))?.id, a2.id)
+        workspace.select(a1.id)
+        XCTAssertEqual(workspace.tab(showing: URL(fileURLWithPath: "/a"))?.id, a1.id)
+        XCTAssertNil(workspace.tab(showing: URL(fileURLWithPath: "/c")))
+    }
+
     private func waitUntilLoaded(_ session: DirectorySession) async {
         for _ in 0..<10_000 {
             if !session.isLoading { return }

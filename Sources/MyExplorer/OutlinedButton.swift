@@ -141,11 +141,37 @@ final class ToolbarMenuButton: OutlinedButton {
         highlight(false)
     }
 
-    override func mouseDown(with event: NSEvent) { showMenu(nil) }
+    /// Makes it a split button, as in Windows: a click on the icon does this, a click on the arrow
+    /// opens the menu.
+    var primaryAction: (() -> Void)? {
+        didSet { trailingRoom = primaryAction == nil ? 12 : Self.arrowWidth; needsDisplay = true }
+    }
+    private static let arrowWidth: CGFloat = 20
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let primaryAction, isEnabled, point.x < bounds.maxX - Self.arrowWidth else { showMenu(nil); return }
+        // Pressed until the mouse goes up, and done only if it goes up over the icon part.
+        highlight(true)
+        var inside = true
+        while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            let location = convert(next.locationInWindow, from: nil)
+            inside = bounds.contains(location) && location.x < bounds.maxX - Self.arrowWidth
+            highlight(inside)
+            if next.type == .leftMouseUp { break }
+        }
+        highlight(false)
+        if inside { primaryAction() }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let x = bounds.maxX - 12, y = bounds.midY + (isFlipped ? -1.5 : 1.5), rise: CGFloat = isFlipped ? 3.2 : -3.2
+        if primaryAction != nil {
+            let line = NSRect(x: bounds.maxX - Self.arrowWidth, y: bounds.minY + 6, width: 1, height: bounds.height - 12)
+            NSColor.separatorColor.setFill()
+            line.fill()
+        }
+        let x = bounds.maxX - (primaryAction == nil ? 12 : Self.arrowWidth / 2), y = bounds.midY + (isFlipped ? -1.5 : 1.5), rise: CGFloat = isFlipped ? 3.2 : -3.2
         let chevron = NSBezierPath()
         chevron.move(to: NSPoint(x: x - 3.2, y: y)); chevron.line(to: NSPoint(x: x, y: y + rise)); chevron.line(to: NSPoint(x: x + 3.2, y: y))
         chevron.lineWidth = 1.4; chevron.lineCapStyle = .round; chevron.lineJoinStyle = .round

@@ -25,6 +25,8 @@ public struct LocalTransferFailure: Error, Sendable {
     public enum Reason: String, Sendable {
         case invalidSource, invalidDestination, recursive, unsupportedEntry, changed, copyVerificationFailed, conflict
         case cancelled, io, undoUnavailable, trashUnavailable, busy, limitExceeded, recoveryRequired
+        /// Moving an item the person locked (the Finder's Locked): refused before anything changes.
+        case locked
     }
     public let reason: Reason
     public let completed: [URL]

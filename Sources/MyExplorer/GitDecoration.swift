@@ -50,7 +50,20 @@ enum GitDecoration {
             return "Git · \(branch) · \(state)"
         case .failed(let issue), .skipped(let issue): return L10n.text("git.unavailable") + " · " + L10n.text("git.reason.\(issue.rawValue)")
         case .unavailable: return L10n.text("git.not_installed")
+        case .noAccess(let folder): return L10n.format("git.no_access", folder.lastPathComponent)
         case .notRepository, nil: return ""
         }
+    }
+
+    /// The longer explanation of the summary, for its tooltip and VoiceOver.
+    static func detail(_ result: GitInspectionResult?) -> String {
+        if case .noAccess(let folder) = result { return L10n.format("git.no_access.detail", folder.path) }
+        return summary(result)
+    }
+
+    /// The folder to grant, when Git is out of reach only because of folder access.
+    static func folderToGrant(_ result: GitInspectionResult?) -> URL? {
+        if case .noAccess(let folder) = result { return folder }
+        return nil
     }
 }

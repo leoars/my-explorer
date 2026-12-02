@@ -16,7 +16,12 @@ enum ExplorerStyle {
     static var preferences = DisplayPreferences()
     static var browserPreferences = BrowserViewPreferences()
     static var folderViewModes = FolderViewModes()
+    static var folderGroupings = FolderGroupings()
     static var folderShortcuts = FolderShortcuts()
+    #if !APP_STORE
+    /// Options › other apps' "Show in Finder" in My Explorer (the system's `NSFileViewer`).
+    static var fileViewer = FileViewerDefaults(identifier: Bundle.main.bundleIdentifier ?? "io.github.leoars.myexplorer")
+    #endif
     static let accent = NSColor.systemBlue
     static func font(_ area: FontArea, offset: CGFloat = 0, weight: NSFont.Weight = .regular) -> NSFont {
         .systemFont(ofSize: max(9, CGFloat(preferences.fontSize(for: area)) + offset), weight: weight)
@@ -71,6 +76,86 @@ private final class FileIconImageView: NSImageView {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
+/// The header of a group of the list, as in the Windows Explorer: a triangle, the title and
+/// how many items the group has. A click anywhere on it collapses or expands the group.
+@MainActor
+final class GroupHeaderView: NSView {
+    let disclosure = NSButton()
+    let title = ExplorerStyle.label("")
+    var onToggle: (() -> Void)?
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        disclosure.bezelStyle = .disclosure
+        disclosure.setButtonType(.pushOnPushOff)
+        disclosure.title = ""
+        disclosure.target = self; disclosure.action = #selector(toggle)
+        title.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        title.textColor = .secondaryLabelColor
+        for view in [disclosure, title] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        NSLayoutConstraint.activate([
+            disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
+            title.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor, constant: 4),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            title.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.disclosureTriangle)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func show(title text: String, count: String, expanded: Bool) {
+        title.stringValue = "\(text) (\(count))"
+        disclosure.state = expanded ? .on : .off
+        setAccessibilityLabel(title.stringValue)
+        setAccessibilityValue(expanded ? 1 : 0)
+    }
+    @objc private func toggle() { onToggle?() }
+    override func mouseDown(with event: NSEvent) { onToggle?() }
+    override func accessibilityPerformPress() -> Bool { onToggle?(); return true }
+}
+
+/// Up to three overlapping coloured dots, as the Finder shows an item's tags. Tags without a
+/// colour draw nothing; every tag is named for accessibility.
+@MainActor
+final class TagDotsView: NSView {
+    static let side: CGFloat = 9, step: CGFloat = 5, maximum = 3
+    private(set) var colors: [NSColor] = []
+    private var width: NSLayoutConstraint!
+    private var height: NSLayoutConstraint!
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        width = widthAnchor.constraint(equalToConstant: 0)
+        height = heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([width, height])
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ tags: [FinderTag]) {
+        let shown = Array(tags.compactMap { FinderTagStyle.nsColor($0.color) }.prefix(Self.maximum))
+        let names = tags.map(\.name)
+        setAccessibilityElement(!names.isEmpty)
+        setAccessibilityLabel(names.isEmpty ? nil : L10n.format("tag.accessibility", names.joined(separator: ", ")))
+        toolTip = names.isEmpty ? nil : names.joined(separator: ", ")
+        guard shown.map(\.description) != colors.map(\.description) else { return }
+        colors = shown
+        width.constant = shown.isEmpty ? 0 : Self.side + CGFloat(shown.count - 1) * Self.step
+        height.constant = shown.isEmpty ? 0 : Self.side
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // The last tag below, the first on top, as the Finder overlaps them.
+        for (index, color) in colors.enumerated().reversed() {
+            let rect = NSRect(x: CGFloat(index) * Self.step, y: 0, width: Self.side, height: Self.side).insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(ovalIn: rect)
+            color.setFill(); path.fill()
+            NSColor.controlBackgroundColor.setStroke(); path.lineWidth = 1; path.stroke()
+        }
+    }
+}
+
 @MainActor
 final class FileNameCell: NSTableCellView {
     let icon: NSImageView = FileIconImageView()
@@ -79,12 +164,16 @@ final class FileNameCell: NSTableCellView {
     private var iconWidth: NSLayoutConstraint!
     private(set) var iconHeight: NSLayoutConstraint!
     let label = ExplorerStyle.label("")
+    let tagDots = TagDotsView(frame: .zero)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         icon.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(icon); addSubview(label); addSubview(shortcutBadge); addSubview(gitBadge)
+        addSubview(icon); addSubview(label); addSubview(shortcutBadge); addSubview(gitBadge); addSubview(tagDots)
+        // The name keeps to its text, so the dots follow it, as in the Finder.
+        label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         gitBadge.translatesAutoresizingMaskIntoConstraints = false
         gitBadge.imageScaling = .scaleProportionallyUpOrDown
         gitBadge.isHidden = true
@@ -104,13 +193,18 @@ final class FileNameCell: NSTableCellView {
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            tagDots.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 4),
+            tagDots.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            tagDots.centerYAnchor.constraint(equalTo: centerYAnchor)
         ]
         tileConstraints = [
             icon.centerXAnchor.constraint(equalTo: centerXAnchor),
             icon.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            label.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 4),
+            // Between the icon and the name, centred: no space taken without tags.
+            tagDots.centerXAnchor.constraint(equalTo: centerXAnchor),
+            tagDots.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
+            label.topAnchor.constraint(equalTo: tagDots.bottomAnchor, constant: 2),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
         ]
@@ -321,8 +415,24 @@ final class ExplorerTableView: NSTableView, @preconcurrency NSServicesMenuReques
 
     var openSelection: (() -> Void)?
     var goBack: (() -> Void)?
+    /// Space, as in the Finder: the Quick Look panel opens or closes on the selection.
+    var toggleQuickLook: (() -> Void)?
+    /// When a letter was last typed to find a name: a space within a second is part of the name.
+    private var typedAt = Date.distantPast
+    /// A name is being typed to select an item: a key within a second belongs to it.
+    var isTypingName: Bool { Date().timeIntervalSince(typedAt) <= 1 }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76 { openSelection?(); return }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 49, flags.isEmpty, let toggleQuickLook, Date().timeIntervalSince(typedAt) > 1 {
+            toggleQuickLook(); return
+        }
+        if flags.subtracting(.shift).isEmpty, let text = event.characters, !text.isEmpty,
+           text.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value) }) {
+            typedAt = Date()
+        } else {
+            typedAt = .distantPast
+        }
         if event.keyCode == 51 && event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
             goBack?(); return
         }
@@ -343,6 +453,12 @@ final class TabActionButton: NSButton {
 @MainActor
 final class TabSurface: NSView {
     var selected = false
+    var tabID: UUID?
+    /// A file drag over the tab, only for spring loading: nothing is dropped on a tab.
+    var onDragHover: ((UUID?) -> Void)?
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { onDragHover?(tabID); return [] }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { onDragHover?(tabID); return [] }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { onDragHover?(nil) }
     override func draw(_ dirtyRect: NSRect) {
         (selected ? NSColor.controlBackgroundColor : NSColor.windowBackgroundColor).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()

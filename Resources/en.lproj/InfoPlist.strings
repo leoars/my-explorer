@@ -1,1 +1,2 @@
 "NSCameraUsageDescription" = "My Explorer uses Image Capture to show photos on your connected device and import the photos you select.";
+"NSLocalNetworkUsageDescription" = "My Explorer looks for file servers on your local network (SMB, NFS, WebDAV, FTP) when you open the Network group in the sidebar.";

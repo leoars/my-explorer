@@ -114,7 +114,8 @@ struct IconPen {
 
 enum ExplorerIcon: String, CaseIterable {
     case folder, text, document, pdf, sheet, slides, code, image, video, audio, archive, app, disk, file, back, up, refresh, home, downloads, forward, newTab, desktop, computer, search, iphone, cloud, cloudOrange, cloudBlue, cloudGreen, trash,
-         newItem, cut, copy, paste, rename, share, sort, view, previewPane, more, delete, favorite, recent
+         newItem, cut, copy, paste, rename, share, sort, view, previewPane, more, delete, favorite, recent,
+         macroRecord, macroStop, macroPlay
 }
 
 @MainActor
@@ -683,6 +684,24 @@ enum PremiumIcons {
             p.vgrad(dot, 0xC3CEDF, 0x6F7E99)
             p.sheen(dot, 0.35)
         }
+        },
+        .macroRecord: { p in
+        let dot = CGPath(ellipseIn: CGRect(x: 6, y: 6, width: 20, height: 20), transform: nil)
+        p.lifted(dot, 0xB01818)
+        p.vgrad(dot, 0xFF7A70, 0xD1201C)
+        p.sheen(dot, 0.3)
+        },
+        .macroStop: { p in
+        let square = p.rr(7, 7, 18, 18, 3.2)
+        p.lifted(square, 0xB01818)
+        p.vgrad(square, 0xFF7A70, 0xD1201C)
+        p.sheen(square, 0.3)
+        },
+        .macroPlay: { p in
+        let triangle = p.poly([(9, 5.5), (27, 16), (9, 26.5)])
+        p.lifted(triangle, 0x148A4A)
+        p.vgrad(triangle, 0x6EE29A, 0x1E9E55)
+        p.sheen(triangle, 0.3)
         },
         .delete: { p in
         let bin = CGMutablePath()

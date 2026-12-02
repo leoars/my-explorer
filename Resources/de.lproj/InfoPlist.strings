@@ -1,1 +1,2 @@
 "NSCameraUsageDescription" = "My Explorer verwendet Digitale Bilder, um Fotos auf deinem angeschlossenen Gerät anzuzeigen und die ausgewählten Fotos zu importieren.";
+"NSLocalNetworkUsageDescription" = "My Explorer sucht Dateiserver in deinem lokalen Netzwerk (SMB, NFS, WebDAV, FTP), wenn du die Gruppe „Netzwerk“ in der Seitenleiste öffnest.";

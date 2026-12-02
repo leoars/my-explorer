@@ -2,10 +2,15 @@
 import AppKit
 import AVFoundation
 import PDFKit
+import Quartz
 import ExplorerCore
 import ExplorerLocalization
 import ExplorerAutomation
 import ExplorerClipboard
+import os
+
+/// What reaches the app from outside: the kind of event and how many items, never the paths.
+private let externalLog = Logger(subsystem: "io.github.leoars.myexplorer", category: "external-open")
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -39,15 +44,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var sessionSaveTask: Task<Void, Never>?
     private var lastSessionState: (tabs: [SessionTabState], activeIndex: Int)?
     private var cloudSettings: CloudSettingsController?
-    #if !APP_STORE
     private var automationSettings: AutomationSettingsController?
-    #else
+    #if APP_STORE
     private var folderAccess: FolderAccessWindowController?
     #endif
     private var smokeDefaultsName: String?
     private var terminationRequested = false
     private var terminationReady = false
     private var automationHost = false
+    /// Items handed over from outside (the Dock, `open -a`, another app) before the first window
+    /// exists; `applicationDidFinishLaunching` opens them after the restored tabs.
+    private var pendingExternalURLs: [URL] = []
+    private var launched = false
+    /// Set by the launch smoke's preparation, once it has written the session the next run reads.
+    private var sessionFrozen = false
     private var interruptionAlert: NSAlert?
     private var quitSmokeExpectation: (code: OperationInterruptionCode?, destination: URL, files: [String: Data])?
 
@@ -94,12 +104,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             smokeDefaultsName = name
             L10n.preferences = LanguagePreferences(defaults: UserDefaults(suiteName: name)!)
             ExplorerStyle.preferences = DisplayPreferences(defaults: UserDefaults(suiteName: name)!)
+            GitExecution.defaults = UserDefaults(suiteName: name)!
             startupPreferences = StartupPreferences(defaults: UserDefaults(suiteName: name)!)
             sessionPreferences = SessionPreferences(defaults: UserDefaults(suiteName: name)!)
             FileCommands.shared.interruptionStore = OperationInterruptionStore(defaults: UserDefaults(suiteName: name)!)
             ExplorerStyle.browserPreferences = BrowserViewPreferences(defaults: UserDefaults(suiteName: name)!)
             ExplorerStyle.folderViewModes = FolderViewModes(defaults: UserDefaults(suiteName: name)!)
+            ExplorerStyle.folderGroupings = FolderGroupings(defaults: UserDefaults(suiteName: name)!)
+            SystemVolumeController.defaults = UserDefaults(suiteName: name)!
+            // A smoke run never looks for servers: macOS would ask the test build for Local Network.
+            NetworkBrowser.disabledForSmoke = true
             ExplorerStyle.folderShortcuts = FolderShortcuts(defaults: UserDefaults(suiteName: name)!)
+            FinderTagStyle.seenDefaults = UserDefaults(suiteName: name)!
+            // Every row's way to its item and back is checked after each rebuild of the list.
+            ExplorerWindowController.checksRowsForSmoke = true
+            #if !APP_STORE
+            // A smoke run never changes the system's file viewer: the setting lives in memory.
+            final class SmokeViewerValue: @unchecked Sendable { var value: String? }
+            let viewerValue = SmokeViewerValue()
+            ExplorerStyle.fileViewer = FileViewerDefaults(identifier: Bundle.main.bundleIdentifier ?? "io.github.leoars.myexplorer",
+                setting: FileViewerSetting(read: { viewerValue.value }, write: { viewerValue.value = $0 }),
+                defaults: UserDefaults(suiteName: name)!)
+            #endif
             // The graphical tests find the places of the tree by their rows; the two groups would
             // push them down. The groups have their own test, which turns them on.
             if !ProcessInfo.processInfo.arguments.contains("--shortcuts-smoke") {
@@ -108,6 +134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             // A smoke run must never read or modify real connections or Keychain credentials.
             CloudAccounts.shared = CloudAccounts(defaults: UserDefaults(suiteName: name)!, useKeychain: false)
+            // Nor the servers' keys the person trusted.
+            SFTPKnownHosts.shared = SFTPKnownHosts(file: FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(name)-SFTPKnownHosts.json"))
             L10n.preferences.select(.portuguese)
         }
         ExplorerStyle.preferences.onChange = { [weak self] change in
@@ -156,9 +185,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let fallback = fixtureRoot ?? RealHome.url
         if !automationHost && !smoke { _ = CloudAccounts.shared.consolidateDuplicateS3Connections() }
         let aliases = CloudAccounts.shared.connectionAliases
+        // Cloud favorites follow a connection that now goes by another id.
+        ExplorerStyle.folderShortcuts.resolveAliases(aliases)
         let connectionIDs = Set(CloudAccounts.shared.connections.map(\.id)).union(aliases.keys)
         let plan = path == nil ? sessionPreferences.restorationPlan(fallback: fallback, availableConnectionIDs: connectionIDs)?.resolvingCloudAliases(aliases) : nil
+        // Folders handed over at launch: with the tabs restored they are added after them; without,
+        // the first one takes the place of the startup folder, as --directory does.
+        // A smoke run takes no items from outside; its launch test passes them as arguments.
+        let launchItems = smoke ? arguments.indices.filter { arguments[$0] == "--external-at-launch" && arguments.indices.contains($0 + 1) }
+            .map { URL(fileURLWithPath: arguments[$0 + 1]) } : pendingExternalURLs
+        var external = ExternalOpen.plan(launchItems)
+        pendingExternalURLs = []
+        #if APP_STORE
+        // Folders from outside come with their access: kept as grants before any tab reads them. A
+        // file whose folder is not allowed waits for the panel, once the window is up.
+        for target in external.targets where target.selection.isEmpty { SandboxAccess.shared.adopt(target.folder) }
+        let launchNeedsPanel = external.targets.contains(where: Self.needsPanel)
+        #endif
+        let firstExternal = path == nil && plan == nil && external.targets.first.map({ !Self.needsPanel($0) }) == true
+            ? external.targets.removeFirst() : nil
         let initial = path.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? firstExternal?.folder
             ?? plan.map { $0.tabs[$0.activeIndex].url }
             ?? RemoteLocation.resolvingAliases(in: startupPreferences.initialURL(fallback: fallback, availableConnectionIDs: connectionIDs), aliases: aliases)
         if !automationHost {
@@ -173,8 +220,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 workspace.select(workspace.tabs[plan.activeIndex].id)
             } else {
                 let view = ExplorerStyle.browserPreferences
-                workspace.addTab(at: initial, sortKey: view.sortKey, sortAscending: view.sortAscending, showHidden: view.showHidden,
-                    restorationFallback: path == nil && startupPreferences.restoreLastFolder ? fallback : nil)
+                workspace.addTab(at: initial, sortKey: view.sortKey, sortAscending: view.sortAscending,
+                    showHidden: view.showHidden || firstExternal?.needsHidden == true,
+                    restorationFallback: path == nil && firstExternal == nil && startupPreferences.restoreLastFolder ? fallback : nil,
+                    initialSelection: firstExternal.flatMap { $0.selection.isEmpty ? nil : $0.selectedIdentities })
             }
             #if !APP_STORE
             let sidebarHome = smoke ? (fixtureRoot ?? initial) : nil
@@ -183,18 +232,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller?.restorationFallbackTabs = fallbackTabs
         }
         if let controller { configureCallbacks(controller); scheduleSessionSave() }
+        launched = true
+        externalLog.info("launch finished pending=\(external.targets.count, privacy: .public)")
+        if !external.targets.isEmpty { openExternal(external) }
         if arguments.contains("--dark") { controller?.window?.appearance = NSAppearance(named: .darkAqua) }
         if arguments.contains("--light") { controller?.window?.appearance = NSAppearance(named: .aqua) }
         controller?.showWindow(nil)
         if !automationHost { NSApp.activate(ignoringOtherApps: true) }
+        // The assistant connection (MCP), in both versions (docs/APP-STORE.md, delivery A).
+        if !smoke { AppAutomation.shared.onLanguage = { [weak self] language in self?.changeLanguage(language) } }
         #if APP_STORE
-        // The store updates the app, and the assistant connection (MCP) is not part of this build.
+        // The store updates the app. Automation reads only the granted folders; a folder chosen for
+        // an access becomes a grant.
+        AppAutomation.shared.folderAccess = ({ SandboxAccess.shared.covers($0) }, { SandboxAccess.shared.adopt($0) })
+        Task { try? await AppAutomation.shared.start() }
         showInterruptionNotices()
-        if let window = controller?.window { SandboxAccess.shared.askOnFirstLaunch(in: window) }
+        // The panel for a file from outside comes first; the first-launch question waits for the next launch.
+        if !launchNeedsPanel, let window = controller?.window { SandboxAccess.shared.askOnFirstLaunch(in: window) }
         #else
         if smoke { runSmokeTest(root: initial, arguments: arguments) }
         else {
-            AppAutomation.shared.onLanguage = { [weak self] language in self?.changeLanguage(language) }
             Task { try? await AppAutomation.shared.start() }
             if !automationHost {
                 updater = GitHubUpdater()
@@ -205,12 +262,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 updater?.start()
                 showInterruptionNotices()
+                FullDiskAccessCheck.runIfDue(in: { [weak self] in self?.controller?.window })
             }
         }
         #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !automationHost }
+
+    /// Folders or files handed over by the Dock, `open -a`, another app or the system: each folder
+    /// opens in a tab of the window in front (the tab that already shows it, or a new one), and a
+    /// file opens its folder with it selected.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        externalLog.info("event odoc items=\(urls.count, privacy: .public) launched=\(self.launched, privacy: .public)")
+        // A smoke run checks its own fixtures; it never takes items from outside.
+        guard smokeDefaultsName == nil, !ProcessInfo.processInfo.arguments.contains("--smoke-test") else { return }
+        receiveExternal(urls)
+    }
+
+    private func receiveExternal(_ urls: [URL]) {
+        guard launched else { pendingExternalURLs += urls; return }
+        let plan = ExternalOpen.plan(urls)
+        guard !plan.targets.isEmpty else {
+            if !plan.missing.isEmpty || !plan.ignored.isEmpty { NSSound.beep() }
+            return
+        }
+        openExternal(plan)
+    }
+
+    private func openExternal(_ plan: ExternalOpen.Plan) {
+        #if APP_STORE
+        Task { @MainActor in self.showExternal(await self.allowedExternalTargets(plan.targets)) }
+        #else
+        showExternal(plan.targets)
+        #endif
+    }
+
+    /// In the sandbox, a file from outside brings access to itself only: the tab needs its folder.
+    private static func needsPanel(_ target: ExternalOpen.Target) -> Bool {
+        #if APP_STORE
+        !target.selection.isEmpty && !SandboxAccess.shared.covers(target.folder)
+        #else
+        false
+        #endif
+    }
+
+    #if APP_STORE
+    /// Folders are kept as grants; a file whose folder is not allowed asks for the folder, one panel
+    /// per folder in turn. Cancelling one cancels those after it, and their tabs do not open.
+    private func allowedExternalTargets(_ targets: [ExternalOpen.Target]) async -> [ExternalOpen.Target] {
+        var allowed: [ExternalOpen.Target] = []
+        var refused: [ExternalOpen.Target] = []
+        for target in targets {
+            if target.selection.isEmpty { SandboxAccess.shared.adopt(target.folder) }
+            else if Self.needsPanel(target) {
+                if refused.isEmpty {
+                    _ = await SandboxAccess.shared.request(.folder(target.folder), in: controller?.window, marksAnswered: false)
+                }
+                if Self.needsPanel(target) { refused.append(target); continue }
+            }
+            allowed.append(target)
+        }
+        if let first = refused.first, let item = first.selection.first {
+            let alert = NSAlert()
+            alert.messageText = L10n.format("access.external.title", item.lastPathComponent)
+            alert.informativeText = L10n.format("access.external.message", first.folder.lastPathComponent)
+            if let window = controller?.window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: nil) }
+            else { alert.runModal() }
+        }
+        return allowed
+    }
+    #endif
+
+    private func showExternal(_ targets: [ExternalOpen.Target]) {
+        var targets = targets
+        guard !targets.isEmpty else { return }
+        if controller == nil {
+            // No window (the automation host, or every window closed): one opens on the first target.
+            let first = targets.removeFirst()
+            openWindow(at: first.folder, selecting: first.selection.isEmpty ? nil : first.selectedIdentities, showHidden: first.needsHidden)
+        }
+        guard let front = controller else { return }
+        // A folder already open in any window is shown there; the others go to the window in front.
+        var browser = front
+        for target in targets {
+            let owner = windows.first { $0.workspace.tab(showing: target.folder) != nil } ?? front
+            owner.openExternal(target)
+            browser = owner
+        }
+        if let window = browser.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        controller = browser
+        NSApp.activate(ignoringOtherApps: true)
+        scheduleSessionSave()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationReady { return .terminateNow }
         guard !terminationRequested else { return .terminateCancel }
@@ -268,6 +415,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             catch { NSLog("Unable to reopen updated My Explorer: %@", error.localizedDescription) }
         }
         verifyQuitOperationSmoke()
+        let arguments = ProcessInfo.processInfo.arguments
+        if smokeDefaultsName != nil, let index = arguments.firstIndex(of: "--external-launch-prepare"), arguments.indices.contains(index + 1),
+           let rootIndex = arguments.firstIndex(of: "--directory"), arguments.indices.contains(rootIndex + 1) {
+            // Written last, so nothing the window saves while closing replaces it.
+            sessionSaveTask?.cancel()
+            let root = URL(fileURLWithPath: arguments[rootIndex + 1], isDirectory: true)
+            let on = arguments[index + 1] == "on"
+            sessionPreferences.setRestoreTabs(on)
+            if on { sessionPreferences.remember(tabs: ["Documents", "Downloads"].map { SessionTabState(url: root.appendingPathComponent($0)) }, activeIndex: 0) }
+            // The window closes after this and would save its own tab over the prepared session.
+            sessionFrozen = true
+            return
+        }
         #endif
         if let smokeDefaultsName, !ProcessInfo.processInfo.arguments.contains("--close-main-window-smoke"), !ProcessInfo.processInfo.arguments.contains("--save-layout-smoke"), !ProcessInfo.processInfo.arguments.contains("--save-tabs-smoke"), !ProcessInfo.processInfo.arguments.contains("--restore-tabs-smoke") {
             UserDefaults.standard.removePersistentDomain(forName: smokeDefaultsName)
@@ -277,9 +437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func changeLanguage(_ language: AppLanguage) {
         guard language != L10n.preferences.selection else { return }
         let previousCloudText = Dictionary(uniqueKeysWithValues: Self.cloudSettingsKeys.map { ($0, L10n.text($0)) })
-        #if !APP_STORE
         automationSettings?.close(); automationSettings = nil
-        #else
+        #if APP_STORE
         folderAccess?.close(); folderAccess = nil
         #endif
         L10n.preferences.select(language)
@@ -341,12 +500,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// front (as Ctrl+N in Windows), a little below and to the right of it.
     @objc func newWindow(_ sender: Any?) {
         let source = controller
-        let url = source?.workspace.activeTab?.session.history.current.url ?? source?.lastLocation ?? RealHome.url
+        openWindow(at: source?.workspace.activeTab?.session.history.current.url ?? source?.lastLocation ?? RealHome.url)
+    }
+
+    private func openWindow(at url: URL, selecting selection: Set<String>? = nil, showHidden: Bool = false) {
+        let source = controller
         let view = ExplorerStyle.browserPreferences
         let workspace = ExplorerWorkspace(reader: ApplicationDirectoryReader(), observerFactory: { DirectoryWatcher() })
         workspace.addTab(at: url, sortKey: source?.workspace.activeTab?.sortKey ?? view.sortKey,
                          sortAscending: source?.workspace.activeTab?.sortAscending ?? view.sortAscending,
-                         showHidden: source?.session.showHidden ?? view.showHidden)
+                         showHidden: showHidden || (source?.session.showHidden ?? view.showHidden), initialSelection: selection)
         let next = ExplorerWindowController(initialURL: url, sidebarHome: source?.sidebarHome, existingWorkspace: workspace)
         configureCallbacks(next)
         next.window?.appearance = source?.window?.appearance
@@ -393,6 +556,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.onBatchOCR = { [weak self] urls in self?.showBatchOCR(urls) }
         controller.onShowFontSettings = { [weak self] in self?.showFontSettings(nil) }
         controller.onManageCloud = { [weak self] in self?.showCloudSettings(nil) }
+        controller.onConnectSFTP = { [weak self] address in
+            self?.showCloudSettings(nil)
+            self?.cloudSettings?.prefill(address)
+        }
         controller.onShowOptions = { [weak self] in self?.showOptions(nil) }
         controller.onSessionChange = { [weak self] in self?.scheduleSessionSave() }
         controller.onClose = { [weak self, weak controller] url in
@@ -439,6 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func saveSession() {
+        guard !sessionFrozen else { return }
         captureSession()
         guard let state = lastSessionState else { return }
         sessionPreferences.remember(tabs: state.tabs, activeIndex: state.activeIndex)
@@ -583,6 +751,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         fileMenu.addItem(.separator())
         add(fileMenu, L10n.text("command.open"), #selector(ExplorerWindowController.openSelected(_:)), own: false)
         add(fileMenu, L10n.text("command.rename"), #selector(ExplorerWindowController.renameInList(_:)), own: false)
+        add(fileMenu, L10n.text("command.duplicate"), #selector(ExplorerWindowController.duplicateFiles(_:)), "d", own: false)
+        add(fileMenu, L10n.text("command.make_alias"), #selector(ExplorerWindowController.makeAliases(_:)), "a", mask: [.control, .command], own: false)
         add(fileMenu, L10n.text("command.share"), #selector(ExplorerWindowController.shareFiles(_:)), own: false)
         add(fileMenu, L10n.text("command.compress"), #selector(ExplorerWindowController.compressFiles(_:)), own: false)
         add(fileMenu, L10n.text("command.trash"), #selector(ExplorerWindowController.trashFiles(_:)), own: false)
@@ -610,10 +780,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let sortItem = viewMenu.addItem(withTitle: L10n.text("view.sort_by"), action: nil, keyEquivalent: "")
         sortItem.submenu = NSMenu(title: sortItem.title)
         for item in ExplorerWindowController.sortItems(target: nil) { sortItem.submenu?.addItem(item) }
+        let groupItem = viewMenu.addItem(withTitle: L10n.text("view.group_by"), action: nil, keyEquivalent: "")
+        groupItem.submenu = NSMenu(title: groupItem.title)
+        for item in ExplorerWindowController.groupItems(target: nil) { groupItem.submenu?.addItem(item) }
         viewMenu.addItem(.separator())
         add(viewMenu, L10n.text("view.hidden"), #selector(ExplorerWindowController.toggleHidden(_:)), own: false)
         add(viewMenu, L10n.text("view.extensions"), #selector(toggleFileExtensions))
         add(viewMenu, L10n.text("preview.title"), #selector(togglePreview))
+        add(viewMenu, L10n.text("command.quick_look"), #selector(ExplorerWindowController.toggleQuickLook(_:)), "y", own: false)
         viewMenu.addItem(.separator())
         add(viewMenu, L10n.text("font.increase"), #selector(increaseFonts), "+", mask: .control)
         add(viewMenu, L10n.text("font.decrease"), #selector(decreaseFonts), "-", mask: .control)
@@ -730,14 +904,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             #else
             let settings = OptionsSettingsController(preferences: startupPreferences, sessionPreferences: sessionPreferences, updater: updater)
             settings.onMasterPassword = { [weak self] in self?.secureFolders.configureMaster(nil) }
-            settings.onConnectAssistant = { [weak self] in self?.showAutomationSettings(nil) }
             #endif
+            settings.onConnectAssistant = { [weak self] in self?.showAutomationSettings(nil) }
             settings.onChange = { [weak self] in self?.saveSession() }
             settings.onExpandTreeChange = { [weak self] in self?.controller?.syncTreeToOpenFolder() }
             settings.onShowFonts = { [weak self] in self?.showFontSettings(nil) }
             settings.onLanguageChange = { [weak self] in self?.changeLanguage($0) }
             optionsSettings = settings
         }
+        #if !APP_STORE
+        optionsSettings?.refreshFileViewer()
+        #endif
         optionsSettings?.showWindow(nil)
         optionsSettings?.window?.makeKeyAndOrderFront(nil)
     }
@@ -962,12 +1139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func selectLanguage(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let language = AppLanguage(rawValue: raw) { changeLanguage(language) }
     }
-    #if !APP_STORE
     @objc private func showAutomationSettings(_ sender: Any?) {
         if automationSettings?.window?.isVisible != true { automationSettings = AutomationSettingsController() }
         automationSettings?.showWindow(nil)
     }
-    #endif
     @objc private func togglePreview(_ sender: Any?) { controller?.togglePreviewPane(sender) }
 
     @objc private func connectToServer(_ sender: Any?) { controller?.systemVolumes.promptForServer() }
@@ -1051,7 +1226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         throw SmokeFailure.failed("Lock retained a secure listing or preview")
                     }
                     try await testProtectFolderSetup(root: root, browser: controller)
-                    print("SMOKE PASS: master setup from Protect Folder, cancellation, conversion and secure tab concealment")
+                    try await testForgottenMaster(root: root)
+                    print("SMOKE PASS: master setup from Protect Folder, cancellation, conversion and secure tab concealment; a forgotten master: a new one made, one folder bound with its password and opened by the new master, another skipped and still opening with its own, the old master remembered binding it and then deleted, a new master with no folders asking nothing else, and I Forgot reached from the master settings")
                     NSApp.terminate(nil)
                     return
                 }
@@ -1068,9 +1244,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NSApp.terminate(nil)
                     return
                 }
+                if arguments.contains("--webdav-smoke"), let index = arguments.firstIndex(of: "--webdav-url"), arguments.indices.contains(index + 2) {
+                    try await testWebDAV(controller, root: root, server: arguments[index + 1], share: URL(fileURLWithPath: arguments[index + 2]))
+                    print("SMOKE PASS: a real WebDAV mount from Connect to Server: opened in a tab, listed, a file copied in and one copied out by the app's commands, ejected")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--sftp-smoke"), let index = arguments.firstIndex(of: "--sftp-server"), arguments.indices.contains(index + 6) {
+                    try await testSFTPConnection(host: arguments[index + 1], port: Int(arguments[index + 2]) ?? 0, user: arguments[index + 3],
+                                                 key: URL(fileURLWithPath: arguments[index + 4]), script: URL(fileURLWithPath: arguments[index + 5]),
+                                                 root: arguments[index + 6], browser: controller)
+                    print("SMOKE PASS: writing on the server (paste in, conflict kept as (2), back to this Mac, moved within, New Folder discarded, rename onto a name in use refused, delete asked for good with Cancel and Delete, a big upload stopped without leftovers, local-only commands off); an SFTP connection with a key: Test Connection asks once about the server's key and keeps it, does not ask again, refuses a changed key with the alert and without connecting, asks again after Forget; Connect saves it with the key in the Keychain (a service of the test's own) and nothing secret in the preferences; browsing: listed in the window, a Unicode folder entered and left, hidden items, sorted and grouped, a file's copy opened with its content, Properties with permissions, an SFTP folder as a favorite, the message and Try Again with the server down, two tabs asking once about a new key, the tree never asking, writing and dragging off; removing it removes the credentials")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--network-smoke") {
+                    try await testNetwork(controller)
+                    try await testNetworkGroup(controller, root: root)
+                    print("SMOKE PASS: Connect to Server takes SMB, NFS, WebDAV and FTP to the system with the right address, explains AFP without mounting, opens an sftp:// address in the SFTP connection settings, filled in, asks about FTP once, refuses identities and keeps the recent servers; the Network group shows the servers found and their status, connects with the preferred or a chosen service, never browses in a smoke run; a folder on a network volume still loading shows the permission hint")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--grouping-smoke") {
+                    try await testGrouping(root: root, browser: controller)
+                    print("SMOKE PASS: grouping in Details by date, size, kind and tag from View > Group By, headers with counts that cannot be selected, arrows and Select All passing over them, a group collapsed and kept through a new reading, a drop on a header going into the folder, the next item after a deletion across groups, the grouping kept per folder; in the icon views headers over the rows, Select All, arrows across groups, a click collapsing, a drop on a header, the groups and the selection kept between the icons and Details, none in List")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--tags-smoke") {
+                    try await testTags(root: root, browser: controller)
+                    print("SMOKE PASS: Finder tag dots in the list and the grid, named for accessibility, at most three; a tag added through the gate keeps the other colours and takes the system colour of its name; a tag changed outside the app shows after the folder is read again; tags seen kept apart from the system colours; the tree's Tags section with the seven colours in order and the seen tags by name, a seen tag removed, a click searching the Mac for the tag without keeping a search")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--spring-loading-smoke") {
+                    try await testSpringLoading(root: root, browser: controller)
+                    print("SMOKE PASS: spring-loaded folders in the list and the grid: open after the delay, not on files, not when moving on or turned off; a cancelled drag goes back with selection, scroll and history; a drop stays, with Back retracing; a drag from the list itself is left alone; tabs switch after the delay, a cancel brings back the first tab and the other as it was, a drop stays")
+                    NSApp.terminate(nil)
+                    return
+                }
                 if arguments.contains("--s3-drag-smoke") {
                     try await testS3Drag(controller)
-                    print("SMOKE PASS: S3 drag, Delete and undo, context-menu cut and paste, Ctrl+X and Command+V")
+                    print("SMOKE PASS: S3 drag, Delete and undo, context-menu cut and paste, Ctrl+X and Command+V; a connection's tree menu opens, keeps as a favorite and disconnects; an S3 folder becomes a favorite, shows in Favorites and opens")
                     NSApp.terminate(nil)
                     return
                 }
@@ -1109,6 +1324,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NSApp.terminate(nil)
                     return
                 }
+                if let index = arguments.firstIndex(of: "--external-launch-prepare"), arguments.indices.contains(index + 1) {
+                    // applicationWillTerminate saves two tabs (Documents, Downloads) for the next run,
+                    // or none with restoration off, and keeps the suite.
+                    print("SMOKE PASS: launch session prepared (restore \(arguments[index + 1]))")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if let index = arguments.firstIndex(of: "--external-launch-smoke"), arguments.indices.contains(index + 1) {
+                    let names = controller.workspace.tabs.map { $0.session.history.current.url.lastPathComponent }
+                    let active = controller.workspace.activeTab?.session.history.current.url.lastPathComponent
+                    if arguments[index + 1] == "restored" {
+                        // Restored tabs first, then Pictures; Downloads was already open, so it is reused and ends active.
+                        guard names == ["Documents", "Downloads", "Pictures"], active == "Downloads" else {
+                            throw SmokeFailure.failed("Launch with restored tabs and folders from outside: \(names), active \(active ?? "-")")
+                        }
+                        print("SMOKE PASS: folders from outside at launch join the restored tabs, an open one is reused and the last asked is active")
+                    } else if arguments[index + 1] == "hidden" {
+                        let tab = controller.workspace.activeTab
+                        guard names == ["Documents"], tab?.session.showHidden == true,
+                              tab?.session.history.current.selectedPaths.contains(where: { $0.hasSuffix("/.launch-secret") }) == true else {
+                            throw SmokeFailure.failed("A hidden file from outside at launch was not shown and selected: \(names)")
+                        }
+                        try await Task.sleep(for: .milliseconds(500))
+                        let rows = controller.table.selectedRowIndexes
+                        guard rows.count == 1, controller.selectedListEntries.map(\.name) == [".launch-secret"] else {
+                            throw SmokeFailure.failed("The list does not show the hidden file from outside selected (rows \(Array(rows)), history \(controller.session.history.current.selectedPaths))")
+                        }
+                        print("SMOKE PASS: a hidden file from outside at launch shows, selected, in a tab with hidden items")
+                    } else {
+                        guard names == ["Pictures"], active == "Pictures" else {
+                            throw SmokeFailure.failed("Launch without restoration did not open just the folder from outside: \(names)")
+                        }
+                        print("SMOKE PASS: without restoration, the folder from outside takes the place of the startup folder")
+                    }
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--file-commands-smoke") {
+                    try await testFileCommands(root: root, browser: controller)
+                    print("SMOKE PASS: Duplicate numbers files and folders, selects the copies and undoes; Make Shortcut beside the original; a folder shortcut opens in the list, a broken one says so; menu items with Command+D and Control+Command+A follow the selection; batch rename with preview, a name in use stopping it, order kept, results selected, the hidden-name question; Properties Locked and Comments saved, shown, kept by Cancel and taken off; a locked item to the Trash asked about, kept by Stop, locked again after a stop that follows Continue, moved by Continue, back locked by Undo; Open With filled on opening, default first, this app left out, Change the Default changing only the default and reporting a refusal, the Always box only for one kind")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--quick-look-smoke") {
+                    try await testQuickLook(root: root, browser: controller)
+                    print("SMOKE PASS: space opens Quick Look on the selection in details and icons (not inside a typed name), arrows move it, space and an emptied selection close it, View menu item")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--external-open-smoke") {
+                    try await testExternalOpen(root: root, browser: controller)
+                    print("SMOKE PASS: folders and files from outside open in tabs of the front window, an open folder is reused, files are selected, a hidden file shows in its own tab, missing items change nothing, a minimized window comes back, a folder open in another window is shown there, the file viewer option asks and follows the setting")
+                    NSApp.terminate(nil)
+                    return
+                }
                 if arguments.contains("--multi-window-smoke") {
                     try await testMultipleWindows(root: root, first: controller)
                     print("SMOKE PASS: New window from the Dock menu and File menu on the front window's folder, its own tabs, owner of its commands, two copies at once with one paused, a move of the same file waiting its turn, both windows through a language change, closing one keeps the app and the other")
@@ -1127,9 +1397,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NSApp.terminate(nil)
                     return
                 }
+                if arguments.contains("--macro-smoke") {
+                    try await testMacros(root: root, browser: controller)
+                    print("SMOKE PASS: macro recorded from the keyboard (arrow, F2, editing, Return), run from the icon of Run on another item, pauses left out when the option is off, kept apart from the person's macros; Shift and a number run that macro on the selection, numbered in the menu, never with nothing selected, while a name is typed, in a text field, while recording or from a macro playing")
+                    NSApp.terminate(nil)
+                    return
+                }
                 if arguments.contains("--deletion-smoke") {
                     try await testDeletionPreference(root: root, browser: controller)
-                    print("SMOKE PASS: Delete confirmation, cancellation and immediate trash of the selected file")
+                    print("SMOKE PASS: Delete confirmation, cancellation, immediate trash of the selected file and the next item selected after deleting")
                     NSApp.terminate(nil)
                     return
                 }
@@ -1160,7 +1436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 if arguments.contains("--git-smoke") {
                     try await testGitIntegration(root: root, arguments: arguments)
-                    print("SMOKE PASS: Git roots, tree/list statuses, branch/worktree, refresh and stale/cancelled requests, folder properties and Escape")
+                    print("SMOKE PASS: Git roots, tree/list statuses, branch/worktree, refresh and stale/cancelled requests, folder properties, Escape and an in-app stage with preview")
                     NSApp.terminate(nil)
                     return
                 }
@@ -2349,6 +2625,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             !commands.isBusy && commands.pasteURLs.isEmpty && !browser.session.entries.contains { $0.url == file }
         }
         guard await transport.didMoveFile else { throw SmokeFailure.failed("Unexpected S3 contents after cut and paste") }
+        try await testCloudFavorites(browser, id: id, folder: folder)
+    }
+
+    /// Cloud folders in the tree's menu and as favorites: the connection's menu opens, keeps as a
+    /// favorite and disconnects; a cloud folder of the list can be a favorite; the favorite shows
+    /// in the group under the connection's name and opens.
+    private func testCloudFavorites(_ browser: ExplorerWindowController, id: UUID, folder: URL) async throws {
+        let shortcuts = ExplorerStyle.folderShortcuts
+        let root = RemoteLocation.url(connectionID: id)
+        defer { shortcuts.removeFavorite(root); shortcuts.removeFavorite(folder) }
+        browser.tree.refresh()
+        try await waitForCondition("connection in the tree") { browser.tree.cloudConnectionsForSmoke.contains { $0.url.explorerIdentity == root.explorerIdentity } }
+        guard let node = browser.tree.cloudConnectionsForSmoke.first(where: { $0.url.explorerIdentity == root.explorerIdentity }),
+              let menu = browser.tree.contextMenuForSmoke(node) else { throw SmokeFailure.failed("No menu for the connection") }
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        guard titles == [L10n.text("command.open"), L10n.text("favorites.add"), L10n.text("command.copy_path"), L10n.text("volume.disconnect")] else {
+            throw SmokeFailure.failed("Connection menu: \(titles)")
+        }
+        // Copy Path gives the connection's address, as for a folder.
+        let copy = menu.items[2]
+        _ = (copy.target as? NSObject)?.perform(copy.action, with: copy)
+        guard NSPasteboard.general.string(forType: .string) == CloudAccounts.shared.address(for: root) else {
+            throw SmokeFailure.failed("Copy Path gave \(NSPasteboard.general.string(forType: .string) ?? "nothing")")
+        }
+        let add = menu.items[1]
+        _ = (add.target as? NSObject)?.perform(add.action, with: add)
+        guard shortcuts.isFavorite(root) else { throw SmokeFailure.failed("The connection did not become a favorite") }
+        // A folder inside the bucket, from the list's menu.
+        browser.navigate(.visit(root)); try await waitForListing(browser)
+        guard let entry = browser.visibleEntries.first(where: { $0.url == folder }) else { throw SmokeFailure.failed("No S3 folder listed") }
+        // The list's own menu, as a right click gives it.
+        guard let listMenu = browser.table.menu else { throw SmokeFailure.failed("No list menu") }
+        browser.rebuildContextMenu(listMenu, entries: [entry])
+        guard let favorite = listMenu.items.first(where: { $0.title == L10n.text("favorites.add") }) else {
+            throw SmokeFailure.failed("No Add to favorites for an S3 folder: \(listMenu.items.map(\.title))")
+        }
+        _ = (favorite.target as? NSObject)?.perform(favorite.action, with: favorite)
+        guard shortcuts.isFavorite(folder) else { throw SmokeFailure.failed("The S3 folder did not become a favorite") }
+        // In the Favorites group, under their names, and opened from there.
+        browser.navigate(.visit(FolderShortcutGroup.favorites.url)); try await waitForListing(browser)
+        let names = browser.visibleEntries.filter { RemoteLocation.parse($0.url)?.connectionID == id }.map(\.name)
+        guard names.contains("S3 drag"), names.contains("Sub Pasta"),
+              let row = browser.visibleEntries.firstIndex(where: { $0.url.explorerIdentity == folder.explorerIdentity }) else {
+            throw SmokeFailure.failed("Favorites group: \(browser.visibleEntries.map(\.name))")
+        }
+        browser.selectEntries(IndexSet(integer: row))
+        browser.openSelected(nil)
+        try await waitForCondition("cloud favorite opened") { browser.session.history.current.url.explorerIdentity == folder.explorerIdentity && !browser.session.isLoading }
+        // A favorite kept under an id the connection no longer has (recreated, with an alias):
+        // it follows the connection, stays present and opens.
+        let old = UUID()
+        shortcuts.removeFavorite(folder)
+        shortcuts.addFavorite(RemoteLocation.url(connectionID: old, key: "Sub Pasta/"))
+        guard !FolderPresence.shared.exists(RemoteLocation.url(connectionID: old, key: "Sub Pasta/")) else { throw SmokeFailure.failed("An unknown connection counted as present") }
+        shortcuts.resolveAliases([old: id])
+        guard shortcuts.isFavorite(folder), FolderPresence.shared.exists(folder),
+              !shortcuts.favorites.contains(where: { RemoteLocation.parse($0)?.connectionID == old }) else {
+            throw SmokeFailure.failed("The favorite did not follow the connection's alias")
+        }
+        browser.navigate(.visit(FolderShortcutGroup.favorites.url)); try await waitForListing(browser)
+        guard let aliased = browser.visibleEntries.firstIndex(where: { $0.url.explorerIdentity == folder.explorerIdentity }) else {
+            throw SmokeFailure.failed("The aliased favorite is not in the group")
+        }
+        browser.selectEntries(IndexSet(integer: aliased))
+        browser.openSelected(nil)
+        try await waitForCondition("aliased favorite opened") { browser.session.history.current.url.explorerIdentity == folder.explorerIdentity && !browser.session.isLoading }
     }
 
     private func testS3FolderMenu(_ browser: ExplorerWindowController) async throws {
@@ -2411,8 +2753,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             try await waitForCondition("new folder \(name) selected and named in the list") {
                 guard window.attachedSheet == nil, !FileCommands.shared.isBusy, !browser.session.isLoading,
                       fm.fileExists(atPath: directory.appendingPathComponent(name).path),
-                      browser.table.numberOfSelectedRows == 1, browser.visibleEntries.indices.contains(browser.table.selectedRow),
-                      browser.visibleEntries[browser.table.selectedRow].name == name, let field = editor() else { return false }
+                      browser.table.numberOfSelectedRows == 1, browser.entry(atRow: browser.table.selectedRow)?.name == name,
+                      let field = editor() else { return false }
                 return field.string == name && field.selectedRange().length == (name as NSString).length
             }
             return name
@@ -2504,7 +2846,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             throw SmokeFailure.failed("Cloud metadata did not preserve IDs or contained credentials")
         }
         let outline = original.tree.outline
-        guard let cloudGroup = (0..<outline.numberOfRows).compactMap({ outline.item(atRow: $0) as? FolderNode }).first(where: \.isGroup) else {
+        guard let cloudGroup = (0..<outline.numberOfRows).compactMap({ outline.item(atRow: $0) as? FolderNode }).first(where: { $0.isGroup && $0.url.scheme == "myexplorer-cloud" }) else {
             throw SmokeFailure.failed("Missing cloud tree group")
         }
         outline.expandItem(cloudGroup)
@@ -3436,6 +3778,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         slow.stop()
         try await Task.sleep(for: .milliseconds(400))
         guard slow.snapshot == nil, slow.result == nil else { throw SmokeFailure.failed("Git result survived stop") }
+        try await testGitInApp(browser: browser, repository: repository)
+    }
+
+    /// The in-app path of the Git actions (the App Store version's, and the direct one's when chosen):
+    /// request, preview with confirmation and result, all in sheets of the window, then the index.
+    private func testGitInApp(browser: ExplorerWindowController, repository: URL) async throws {
+        guard let window = browser.window, let git = GitStatusService.discoverExecutable() else { throw SmokeFailure.failed("Missing Git window or executable") }
+        GitExecution.defaults.set(true, forKey: GitExecution.inAppKey)
+        defer { GitExecution.defaults.removeObject(forKey: GitExecution.inAppKey) }
+        let file = repository.appendingPathComponent("clean.txt")
+        try Data("changed inside the app\n".utf8).write(to: file)
+        func status() throws -> String {
+            let process = Process(), out = Pipe()
+            process.executableURL = git; process.arguments = ["status", "--porcelain", "--", "clean.txt"]
+            process.currentDirectoryURL = repository; process.environment = GitScriptRunner.environment()
+            process.standardOutput = out; process.standardError = FileHandle.nullDevice
+            try process.run(); process.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        defer {
+            let reset = Process(); reset.executableURL = git; reset.arguments = ["reset", "-q", "--", "clean.txt"]
+            reset.currentDirectoryURL = repository; reset.environment = GitScriptRunner.environment()
+            try? reset.run(); reset.waitUntilExit()
+        }
+        guard try status().hasPrefix(" M"), let selection = GitSelection(root: repository, urls: [file]) else { throw SmokeFailure.failed("Git in-app fixture not modified") }
+        func press(_ title: String, _ label: String, where condition: @escaping (NSWindow) -> Bool = { _ in true }) async throws {
+            try await waitForCondition(label) {
+                guard let sheet = window.attachedSheet, condition(sheet), let content = sheet.contentView else { return false }
+                return self.descendants(of: content).contains { ($0 as? NSButton)?.title == title }
+            }
+            guard let content = window.attachedSheet?.contentView,
+                  let button = descendants(of: content).compactMap({ $0 as? NSButton }).first(where: { $0.title == title }) else { throw SmokeFailure.failed("Missing \(label) button") }
+            button.performClick(nil)
+            try await waitForCondition("\(label) closes") { window.attachedSheet?.contentView.map { !self.descendants(of: $0).contains { $0 === button } } ?? true }
+        }
+        browser.prepareGitOperation(.stage, selection: selection)
+        try await press(L10n.text("git.continue"), "Git in-app request")
+        try await press(L10n.text("git.confirm"), "Git in-app preview") { sheet in
+            guard let content = sheet.contentView else { return false }
+            return self.descendants(of: content).contains { ($0 as? NSTextView)?.string.contains("clean.txt") == true }
+        }
+        try await press(L10n.text("access.done"), "Git in-app result") { sheet in
+            guard let content = sheet.contentView else { return false }
+            return self.descendants(of: content).contains { ($0 as? NSTextField)?.stringValue == L10n.text("git.done") }
+        }
+        guard try status().hasPrefix("M ") else { throw SmokeFailure.failed("Git in-app stage did not reach the index") }
     }
 
     private func testFileTypeIcons(root: URL, arguments: [String]) async throws {
@@ -3864,6 +4252,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let about = NSApp.keyWindow, about !== main else { throw SmokeFailure.failed("Missing About panel") }
         try self.checkDialog(about, named: "About", over: main, visible: visible)
         about.close()
+    }
+
+    /// A forgotten master password (with a configuration of the test's own, never the real one).
+    private func testForgottenMaster(root: URL) async throws {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent("Recovery", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        try fm.setAttributes([.groupOwnerAccountID: getegid()], ofItemAtPath: base.path)
+        let service = SecureFolderService(directory: base.appendingPathComponent("Settings", isDirectory: true))
+        let commands = SecureFolderCommands(service: service)
+        try await service.configureMasterPassword(current: nil, new: "mestra antiga")
+        var vaults: [URL] = []
+        for name in ["Pasta A", "Pasta B"] {
+            let folder = base.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            try fm.setAttributes([.groupOwnerAccountID: getegid()], ofItemAtPath: folder.path)
+            try Data(name.utf8).write(to: folder.appendingPathComponent("nota.txt"))
+            vaults.append(try await service.protect(folder, password: "senha " + name, masterPassword: "mestra antiga"))
+        }
+        defer { try? fm.removeItem(at: base) }
+        let a = vaults[0], b = vaults[1]
+        func opens(_ vault: URL, _ password: String) async throws {
+            let mount = try await service.unlock(vault, password: password)
+            guard fm.fileExists(atPath: mount.appendingPathComponent("nota.txt").path) else { throw SmokeFailure.failed("Opened without its file") }
+            try await service.lock(vault)
+        }
+        var asked: [String] = []
+        var answers: [(button: Int, values: [String])] = []
+        commands.searchForSmoke = []
+        commands.answerForSmoke = { title, fields, _ in
+            asked.append(title + (fields.isEmpty ? "" : " " + fields.joined(separator: ",")))
+            return answers.isEmpty ? (1, []) : answers.removeFirst()
+        }
+        func finish() async throws {
+            try await waitForCondition("Forgotten master flow", timeout: .seconds(60)) { asked.last == "vault.rebind.done" || asked.last == "vault.error" }
+            guard asked.last == "vault.rebind.done" else { throw SmokeFailure.failed("Recovery flow: \(asked) \(commands.messagesForSmoke)") }
+        }
+
+        // Forgotten: a new master; A bound with its password, B skipped.
+        answers = [(0, []), (0, ["mestra nova", "mestra nova"]), (1, []), (0, []), (0, ["senha Pasta A"]), (1, [])]
+        commands.forgotMaster()
+        try await finish()
+        guard asked.prefix(5) == ["vault.forgot.title", "vault.forgot.create vault.new,vault.confirm", "vault.rebind.title",
+                                  "vault.rebind.title", "vault.rebind.type vault.folder_password"] else { throw SmokeFailure.failed("Recovery questions: \(asked)") }
+        try await opens(a, "mestra nova")
+        try await opens(b, "senha Pasta B")
+        do { try await opens(b, "mestra nova"); throw SmokeFailure.failed("B opened by the new master before it was bound") } catch let failure as SmokeFailure { throw failure } catch {}
+        guard await service.hasPreviousMaster else { throw SmokeFailure.failed("The old master was not kept") }
+
+        // Later, the old master remembered: B bound with no folder password; the old master goes.
+        asked = []
+        answers = [(0, ["mestra nova"]), (0, []), (0, ["mestra antiga"])]
+        commands.rebindFolders(nil)
+        try await finish()
+        try await opens(b, "mestra nova")
+        guard !(await service.hasPreviousMaster), commands.messagesForSmoke.contains(L10n.format("vault.rebind.rebound_all", L10n.current.number(1))) else {
+            throw SmokeFailure.failed("Old master: \(asked) \(commands.messagesForSmoke)")
+        }
+
+        // No folder anywhere: only the new password, and I Forgot reached from the master settings.
+        let empty = SecureFolderService(directory: base.appendingPathComponent("Empty", isDirectory: true))
+        try await empty.configureMasterPassword(current: nil, new: "esquecida")
+        let alone = SecureFolderCommands(service: empty)
+        alone.searchForSmoke = []
+        asked = []
+        answers = [(3, []), (0, []), (0, ["outra", "outra"])]
+        alone.answerForSmoke = commands.answerForSmoke
+        alone.configureMaster(nil)
+        try await finish()
+        guard asked == ["vault.master", "vault.forgot.title", "vault.forgot.create vault.new,vault.confirm", "vault.rebind.done"] else {
+            throw SmokeFailure.failed("Forgot with no folders: \(asked)")
+        }
+        try await empty.configureMasterPassword(current: "outra", new: "mais uma")
     }
 
     private func testProtectFolderSetup(root: URL, browser: ExplorerWindowController) async throws {
@@ -4736,6 +5197,142 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    private func testMacros(root: URL, browser: ExplorerWindowController) async throws {
+        let macros = MacroCommands.shared
+        let suite = "MyExplorer.Smoke.Macros.\(UUID().uuidString)"
+        guard let store = UserDefaults(suiteName: suite) else { throw SmokeFailure.failed("No macro defaults") }
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        macros.use(KeyMacroLibrary(defaults: store))
+        let folder = root.appendingPathComponent("Macro fixture")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["A.txt", "B.txt", "C.txt", "D.txt"] { try Data("macro".utf8).write(to: folder.appendingPathComponent(name)) }
+        browser.navigate(.visit(folder))
+        try await waitForListing(browser)
+        func row(_ name: String) -> Int? {
+            (0..<browser.table.numberOfRows).first { browser.tableView(browser.table, typeSelectStringFor: nil, row: $0) == name }
+        }
+        func selectedName() -> String? {
+            browser.table.selectedRowIndexes.count == 1 ? browser.tableView(browser.table, typeSelectStringFor: nil, row: browser.table.selectedRow) : nil
+        }
+        func select(_ name: String) throws {
+            guard let index = row(name) else { throw SmokeFailure.failed("Missing \(name) in the macro fixture") }
+            browser.window?.makeKeyAndOrderFront(nil)
+            browser.window?.makeFirstResponder(browser.table)
+            browser.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) }
+
+        try select("A.txt")
+        macros.toggleRecording(in: browser.window)
+        guard macros.isRecording, browser.macroRecordButton.toolTip == L10n.text("macro.stop_recording") else {
+            throw SmokeFailure.failed("Record did not start the recording")
+        }
+        try sendKey("\u{f701}", code: 125, flags: [], to: browser)
+        try await waitForCondition("Down during the recording") { selectedName() == "B.txt" }
+        try sendKey("\u{f705}", code: 120, flags: [], to: browser)
+        try await waitForCondition("F2 during the recording") { browser.window?.firstResponder is NSTextView }
+        try sendKey("\u{f702}", code: 123, flags: [], to: browser)
+        try sendKey("z", code: 6, flags: [], to: browser)
+        try sendKey("\r", code: 36, flags: [], to: browser)
+        try await waitForCondition("Rename during the recording") { exists("zB.txt") && !exists("B.txt") }
+        guard let macro = macros.finishRecording(named: "Smoke"), macro.strokes.count == 5,
+              macros.library.macros.map(\.name) == ["Smoke"] else {
+            throw SmokeFailure.failed("The recording did not keep the five keys")
+        }
+        try await waitForListing(browser)
+        try select("A.txt")
+        // A click on the icon of Run plays the chosen macro: the newest, just recorded.
+        guard macros.library.current?.id == macro.id, browser.macroRunButton.toolTip == L10n.format("macro.run_named", "Smoke"),
+              macros.runCurrent(), macros.playingID == macro.id, !browser.macroRecordButton.isEnabled,
+              browser.macroRunButton.toolTip == L10n.format("macro.stop_playing", "Smoke") else {
+            throw SmokeFailure.failed("Run did not start the chosen macro")
+        }
+        try await waitForCondition("Macro played", timeout: .seconds(30)) { macros.playingID == nil }
+        try await waitForCondition("Macro renamed the next item") { exists("zC.txt") && !exists("C.txt") }
+        guard exists("A.txt"), exists("D.txt"), browser.macroRecordButton.isEnabled, store.data(forKey: "macros.library") != nil else {
+            throw SmokeFailure.failed("The macro changed more than the next item")
+        }
+        macros.library.remove(macro.id)
+
+        // Options › Record the pauses between keys, off: the keys are kept without pauses.
+        ExplorerStyle.browserPreferences.recordMacroTiming = false
+        defer { ExplorerStyle.browserPreferences.recordMacroTiming = true }
+        try select("A.txt")
+        macros.toggleRecording(in: browser.window)
+        try sendKey("\u{f701}", code: 125, flags: [], to: browser)
+        try await Task.sleep(for: .milliseconds(300))
+        try sendKey("\u{f700}", code: 126, flags: [], to: browser)
+        guard let quick = macros.finishRecording(named: "Quick"), quick.strokes.count == 2,
+              quick.strokes.allSatisfy({ $0.delay == 0 }) else {
+            throw SmokeFailure.failed("With the pauses off, the recording kept them")
+        }
+        macros.library.remove(quick.id)
+
+        // Shift and a number key run the macro of that number on the selection.
+        func down(_ count: Int) -> [KeyStroke] {
+            Array(repeating: KeyStroke(keyCode: 125, characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}", modifiers: 0, delay: 0), count: count)
+        }
+        let one = macros.library.add(KeyMacro(name: "Desce", strokes: down(1)))
+        let two = macros.library.add(KeyMacro(name: "Desce dois", strokes: down(2)))
+        defer { macros.library.remove(one.id); macros.library.remove(two.id) }
+        let names = (0..<browser.table.numberOfRows).compactMap { browser.tableView(browser.table, typeSelectStringFor: nil, row: $0) }
+        guard let start = names.firstIndex(of: "A.txt"), names.count > start + 2 else { throw SmokeFailure.failed("Macro fixture rows: \(names)") }
+        // Numbered in the Run menu, with the key beside them.
+        let menu = NSMenu()
+        macros.fill(menu)
+        guard menu.items.first?.title == L10n.format("macro.numbered", L10n.current.number(1), "Desce") + "    ⇧1",
+              menu.items.dropFirst().first?.title == L10n.format("macro.numbered", L10n.current.number(2), "Desce dois") + "    ⇧2",
+              menu.items.allSatisfy({ $0.keyEquivalent.isEmpty }) else {
+            throw SmokeFailure.failed("Numbered macros: \(menu.items.map(\.title))")
+        }
+        func shiftNumber(_ digit: Character, code: UInt16, symbol: String) throws {
+            guard let window = browser.window, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: symbol, charactersIgnoringModifiers: String(digit), isARepeat: false, keyCode: code) else {
+                throw SmokeFailure.failed("No Shift+\(digit) event")
+            }
+            NSApp.sendEvent(event)
+        }
+        try select("A.txt")
+        try shiftNumber("2", code: 19, symbol: "@")
+        try await waitForCondition("Shift+2 played the second macro", timeout: .seconds(10)) { macros.playingID == nil && selectedName() == names[start + 2] }
+        // Nothing selected: nothing runs.
+        browser.table.deselectAll(nil)
+        try shiftNumber("1", code: 18, symbol: "!")
+        try await Task.sleep(for: .milliseconds(400))
+        guard macros.playingID == nil, browser.table.selectedRowIndexes.isEmpty else { throw SmokeFailure.failed("Shift+1 ran a macro with nothing selected") }
+        // Right after letters typed to find a name, Shift+1 belongs to the name.
+        try select("A.txt")
+        try sendKey("d", code: 2, flags: [], to: browser)
+        try shiftNumber("1", code: 18, symbol: "!")
+        try await Task.sleep(for: .milliseconds(400))
+        guard macros.playingID == nil else { throw SmokeFailure.failed("Shift+1 ran a macro while a name was typed") }
+        try await Task.sleep(for: .milliseconds(1_200))
+        // In a text field, the symbol is typed.
+        browser.window?.makeFirstResponder(browser.filter)
+        try shiftNumber("1", code: 18, symbol: "!")
+        try await Task.sleep(for: .milliseconds(300))
+        guard macros.playingID == nil, browser.filter.stringValue == "!" else { throw SmokeFailure.failed("Shift+1 in the filter: \(browser.filter.stringValue)") }
+        // Cleared as typing would: the list shows everything again.
+        browser.filter.stringValue = ""
+        browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: browser.filter))
+        try await waitForCondition("filter cleared") { browser.visibleEntries.contains { $0.name == "A.txt" } }
+        // Recording: the key is recorded, nothing runs; played back, it never starts another macro.
+        try select("A.txt")
+        macros.toggleRecording(in: browser.window)
+        try shiftNumber("1", code: 18, symbol: "!")
+        try await Task.sleep(for: .milliseconds(400))
+        guard macros.isRecording, selectedName() == "A.txt", let recorded = macros.finishRecording(named: "Com Shift+1"), recorded.strokes.count == 1 else {
+            throw SmokeFailure.failed("Shift+1 while recording")
+        }
+        defer { macros.library.remove(recorded.id) }
+        try select("A.txt")
+        macros.play(recorded.id)
+        try await waitForCondition("macro with Shift+1 played", timeout: .seconds(10)) { macros.playingID == nil }
+        try await Task.sleep(for: .milliseconds(400))
+        guard selectedName() == "A.txt", macros.playingID == nil else { throw SmokeFailure.failed("A played Shift+1 started the first macro") }
+    }
+
     private func testDeletionPreference(root: URL, browser: ExplorerWindowController) async throws {
         let folder = root.appendingPathComponent("Delete preference")
         let target = folder.appendingPathComponent("MyExplorer-smoke-" + UUID().uuidString)
@@ -4784,6 +5381,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
               try Data(contentsOf: sibling) == bytes else {
             commands.cancel(nil)
             throw SmokeFailure.failed("Unchecked Delete must trash only the selected file without prompting")
+        }
+
+        // Options › Select the next item after deleting: Delete again and again takes the files in
+        // turn, each new one while the one before may still be going; at the end, the one above.
+        guard options.selectNextAfterDeletion.state == .on else {
+            throw SmokeFailure.failed("Selecting the next item after deleting must default to enabled")
+        }
+        let series = (1...3).map { folder.appendingPathComponent("Series \($0).txt") }
+        for file in series { try bytes.write(to: file) }
+        browser.navigate(.reload)
+        try await waitForListing(browser)
+        func selectedName() -> String? {
+            browser.table.selectedRowIndexes.count == 1
+                ? browser.tableView(browser.table, typeSelectStringFor: nil, row: browser.table.selectedRow) : nil
+        }
+        guard let first = (0..<browser.table.numberOfRows).first(where: {
+            browser.tableView(browser.table, typeSelectStringFor: nil, row: $0) == series[0].lastPathComponent
+        }) else { throw SmokeFailure.failed("Missing the first file of the series") }
+        browser.window?.makeFirstResponder(browser.table)
+        browser.table.selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false)
+        try sendKey("", code: 117, flags: [], to: browser)
+        try await waitForCondition("Second file selected after Delete") { selectedName() == series[1].lastPathComponent }
+        try sendKey("", code: 117, flags: [], to: browser)
+        try await waitForCondition("Third file selected after Delete") { selectedName() == series[2].lastPathComponent }
+        try await waitForCondition("Two deletions in turn") { !commands.isBusy }
+        try sendKey("", code: 117, flags: [], to: browser)
+        try await waitForCondition("The file above selected after deleting the last one") { selectedName() == sibling.lastPathComponent }
+        try await waitForCondition("Last deletion of the series") { !commands.isBusy }
+        guard series.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }), try Data(contentsOf: sibling) == bytes,
+              selectedName() == sibling.lastPathComponent else {
+            throw SmokeFailure.failed("Delete with the next item selected must trash the series and keep the rest")
         }
     }
 
@@ -5040,6 +5668,1447 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    private func testFileCommands(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("FileCommands")
+        let box = folder.appendingPathComponent("Pasta")
+        try fm.createDirectory(at: box, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: folder.appendingPathComponent("a.txt"))
+        try Data("in".utf8).write(to: box.appendingPathComponent("inside.txt"))
+        defer { try? fm.removeItem(at: folder) }
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        browser.window?.makeFirstResponder(browser.table)
+        func select(_ names: [String]) throws {
+            let items = IndexSet(names.compactMap { name in browser.visibleEntries.firstIndex { $0.name == name } })
+            guard items.count == names.count else { throw SmokeFailure.failed("Missing \(names) in the list") }
+            browser.window?.makeFirstResponder(browser.table)
+            browser.selectEntries(items)
+        }
+        func selectedNames() -> Set<String> { Set(browser.selectedListEntries.map(\.name)) }
+        func exists(_ name: String) -> Bool { fm.fileExists(atPath: folder.appendingPathComponent(name).path) }
+        func isAlias(_ name: String) -> Bool { (try? folder.appendingPathComponent(name).resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true }
+        // Finished, and the folder read again: the watcher reads it again a moment after a change,
+        // and a selection made before that reading ends would give way to the remembered one.
+        func idle() async throws {
+            try await waitForCondition("file command finished") { !FileCommands.shared.isBusy && !browser.session.isLoading }
+            try await Task.sleep(for: .milliseconds(600))
+            try await waitForCondition("folder settled") { !browser.session.isLoading }
+        }
+        // The menu bar items, with their shortcuts, follow the selection.
+        let items = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
+        guard let duplicate = items.first(where: { $0.action == #selector(ExplorerWindowController.duplicateFiles(_:)) }),
+              let alias = items.first(where: { $0.action == #selector(ExplorerWindowController.makeAliases(_:)) }),
+              duplicate.keyEquivalent == "d", duplicate.keyEquivalentModifierMask == .command,
+              alias.keyEquivalent == "a", alias.keyEquivalentModifierMask == [.control, .command] else {
+            throw SmokeFailure.failed("File menu lacks Duplicate (Command+D) or Make Shortcut (Control+Command+A)")
+        }
+        browser.table.deselectAll(nil)
+        guard !browser.validateMenuItem(duplicate), !browser.validateMenuItem(alias) else { throw SmokeFailure.failed("Duplicate or Make Shortcut enabled with nothing selected") }
+        // Duplicate a file and a folder: numbered copies, selected, and Undo takes them back.
+        try select(["a.txt", "Pasta"])
+        guard browser.validateMenuItem(duplicate), browser.validateMenuItem(alias) else { throw SmokeFailure.failed("Duplicate or Make Shortcut disabled with a selection") }
+        browser.duplicateFiles(duplicate)
+        try await idle()
+        try await waitForCondition("copies selected") { exists("a (2).txt") && exists("Pasta (2)/inside.txt") && selectedNames() == ["a (2).txt", "Pasta (2)"] }
+        browser.undoFileOperation(nil)
+        try await idle()
+        try await waitForCondition("duplicates undone") { !exists("a (2).txt") && !exists("Pasta (2)") }
+        // Make Shortcut beside the original, for a file and for a folder.
+        try await idle()
+        try select(["a.txt", "Pasta"])
+        browser.makeAliases(alias)
+        try await idle()
+        let fileShortcut = L10n.text("alias.name_format").replacingOccurrences(of: "%@", with: "a") + ".txt"
+        let folderShortcut = L10n.text("alias.name_format").replacingOccurrences(of: "%@", with: "Pasta")
+        try await waitForCondition("shortcuts made") { isAlias(fileShortcut) && isAlias(folderShortcut) && browser.visibleEntries.contains { $0.name == folderShortcut } }
+        guard case .file(let original) = FileAlias.resolve(folder.appendingPathComponent(fileShortcut)),
+              original.resolvingSymlinksInPath().path == folder.appendingPathComponent("a.txt").resolvingSymlinksInPath().path else {
+            throw SmokeFailure.failed("The file shortcut does not lead to a.txt")
+        }
+        // A folder shortcut opens the folder in the list.
+        try select([folderShortcut])
+        browser.openSelected(nil)
+        try await waitForCondition("folder shortcut opened") {
+            browser.session.history.current.url.resolvingSymlinksInPath().path == box.resolvingSymlinksInPath().path && !browser.session.isLoading
+        }
+        browser.navigate(.back); try await waitForListing(browser)
+        // A shortcut whose original is gone says so and opens nothing.
+        let gone = folder.appendingPathComponent("gone.txt")
+        try Data().write(to: gone)
+        let broken = try FileAlias.makeAlias(of: gone, format: L10n.text("alias.name_format"))
+        try fm.removeItem(at: gone)
+        try await waitForCondition("broken shortcut listed") { browser.visibleEntries.contains { $0.name == broken.lastPathComponent } }
+        try select([broken.lastPathComponent])
+        browser.openSelected(nil)
+        try await waitForCondition("broken shortcut reported") {
+            !browser.errorLabel.isHidden && browser.errorLabel.stringValue == L10n.format("error.alias_broken", broken.lastPathComponent)
+        }
+        guard browser.session.history.current.url.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path else {
+            throw SmokeFailure.failed("A broken shortcut moved the list")
+        }
+        try await testBatchRename(folder: folder, browser: browser, select: select, selectedNames: selectedNames, exists: exists, idle: idle)
+        try await testLockedAndComments(folder: folder, browser: browser, select: select, idle: idle)
+        try await testLockedTrash(folder: folder, browser: browser, select: select, idle: idle)
+        try await testOpenWith(folder: folder, browser: browser, idle: idle)
+    }
+
+    /// Open With: the submenu filled when it opens (default first, the others in order, this app
+    /// left out), what a mixed selection, a shortcut and a folder get, and "Change the Default"
+    /// changing the default in memory only, opening nothing, and saying when it is refused.
+    private func testOpenWith(folder: URL, browser: ExplorerWindowController, idle: () async throws -> Void) async throws {
+        let fm = FileManager.default
+        try Data("t".utf8).write(to: folder.appendingPathComponent("ow.txt"))
+        try Data("m".utf8).write(to: folder.appendingPathComponent("ow.md"))
+        let shortcut = try FileAlias.makeAlias(of: folder.appendingPathComponent("ow.txt"), format: L10n.text("alias.name_format"))
+        defer { for name in ["ow.txt", "ow.md"] { try? fm.removeItem(at: folder.appendingPathComponent(name)) }; try? fm.removeItem(at: shortcut) }
+        let memory = InMemoryDefaultApplications()
+        OpenWithMenu.setting = memory
+        FileCommands.shared.openCountForSmoke = 0
+        defer {
+            OpenWithMenu.setting = SystemDefaultApplications()
+            FileCommands.shared.openCountForSmoke = nil; FileCommands.shared.openWithChoiceForSmoke = nil
+        }
+        try await idle()
+        try await waitForCondition("Open With samples listed") {
+            ["ow.txt", "ow.md", shortcut.lastPathComponent].allSatisfy { name in browser.visibleEntries.contains { $0.name == name } }
+        }
+        func entries(_ names: [String]) -> [FileEntry] { names.compactMap { name in browser.visibleEntries.first { $0.name == name } } }
+        func submenu(_ names: [String]) -> NSMenu? {
+            let menu = NSMenu()
+            browser.rebuildContextMenu(menu, entries: entries(names))
+            guard let sub = menu.items.compactMap(\.submenu).first(where: { $0.identifier == OpenWithMenu.identifier }) else { return nil }
+            browser.menuNeedsUpdate(sub)
+            return sub
+        }
+        let other = L10n.text("open_with.other"), change = L10n.format("open_with.change_default", "txt")
+        guard let text = submenu(["ow.txt"]) else { throw SmokeFailure.failed("No Open With submenu for a text file") }
+        let apps = text.items.filter { $0.representedObject is URL }
+        let file = folder.appendingPathComponent("ow.txt")
+        if let standard = NSWorkspace.shared.urlForApplication(toOpen: file), standard.standardizedFileURL != Bundle.main.bundleURL.standardizedFileURL {
+            guard apps.first?.title == L10n.format("open_with.default", OpenWithMenu.app(standard).name) else {
+                throw SmokeFailure.failed("Open With does not start with the default app: \(apps.first?.title ?? "none")")
+            }
+        }
+        let rest = apps.dropFirst().map(\.title)
+        guard rest == rest.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) || rest.count < 2,
+              !apps.contains(where: { ($0.representedObject as? URL).flatMap { Bundle(url: $0)?.bundleIdentifier } == Bundle.main.bundleIdentifier }),
+              text.items.contains(where: { $0.title == other }), text.items.contains(where: { $0.title == change }) else {
+            throw SmokeFailure.failed("Open With for a text file: \(text.items.map(\.title))")
+        }
+        print("Open With filled in \(OpenWithMenu.lastFillDuration) for one file")
+        guard let mixed = submenu(["ow.txt", "ow.md"]), !mixed.items.contains(where: { $0.action == #selector(ExplorerWindowController.changeDefaultApplication(_:)) }) else {
+            throw SmokeFailure.failed("A .txt and a .md offer to change a default")
+        }
+        guard let viaShortcut = submenu([shortcut.lastPathComponent]), viaShortcut.items.map(\.title) == [other] else {
+            throw SmokeFailure.failed("A shortcut gets more than Other…")
+        }
+        guard submenu(["Pasta"]) == nil else { throw SmokeFailure.failed("A folder offers Open With") }
+        // "Change the Default": the panel answers with TextEdit; only the default changes.
+        let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+        FileCommands.shared.openWithChoiceForSmoke = textEdit
+        func changeDefault() async throws {
+            guard let menu = submenu(["ow.txt"]), let item = menu.items.first(where: { $0.title == change }) else { throw SmokeFailure.failed("No Change the Default item") }
+            browser.changeDefaultApplication(item)
+            try await waitForCondition("Change the Default panel") { FileCommands.shared.openWithPanel != nil }
+            guard FileCommands.shared.openWithAlways == nil, let panel = FileCommands.shared.openWithPanel else { throw SmokeFailure.failed("Change the Default shows the Always box") }
+            browser.window?.endSheet(panel, returnCode: .OK)
+            try await waitForCondition("Change the Default panel closed") { FileCommands.shared.openWithPanel == nil }
+        }
+        try await changeDefault()
+        guard let txt = OpenWithChoices.sharedContentType([file]) else { throw SmokeFailure.failed("No type for ow.txt") }
+        try await waitForCondition("default changed in memory") { memory.changes.count == 1 }
+        guard memory.changes[0].type == txt, memory.changes[0].application.standardizedFileURL == textEdit.standardizedFileURL,
+              FileCommands.shared.openCountForSmoke == 0 else {
+            throw SmokeFailure.failed("Change the Default changed \(memory.changes) or opened files")
+        }
+        // Refused: the message names the app and the extension.
+        memory.refusal = CocoaError(.featureUnsupported)
+        try await changeDefault()
+        let refusal = L10n.format("open_with.change_failed", OpenWithMenu.app(textEdit).name, "txt")
+        try await waitForCondition("refusal reported") { Self.sheetText(browser.window?.attachedSheet).contains(refusal) }
+        if let sheet = browser.window?.attachedSheet { browser.window?.endSheet(sheet) }
+        try await waitForCondition("refusal closed") { browser.window?.attachedSheet == nil }
+        guard memory.changes.count == 1, FileCommands.shared.openCountForSmoke == 0 else { throw SmokeFailure.failed("A refused change was kept or opened files") }
+        // Declined in the system's confirmation: nothing to report.
+        memory.refusal = CocoaError(.userCancelled)
+        try await changeDefault()
+        try await Task.sleep(for: .milliseconds(500))
+        guard browser.window?.attachedSheet == nil, memory.changes.count == 1 else { throw SmokeFailure.failed("A declined change was reported or kept") }
+        // Other…: the Always box only for one kind of document.
+        func otherPanel(_ names: [String]) async throws -> Bool {
+            guard let menu = submenu(names), let item = menu.items.first(where: { $0.title == other }) else { throw SmokeFailure.failed("No Other… item") }
+            browser.openWith(item)
+            try await waitForCondition("Other… panel") { FileCommands.shared.openWithPanel != nil }
+            let hasBox = FileCommands.shared.openWithAlways.map { $0.state == .off && $0.title == L10n.format("open_with.always", "txt") }
+            if let panel = FileCommands.shared.openWithPanel { browser.window?.endSheet(panel, returnCode: .cancel) }
+            try await waitForCondition("Other… panel closed") { FileCommands.shared.openWithPanel == nil }
+            return hasBox ?? false
+        }
+        guard try await otherPanel(["ow.txt"]), try await !otherPanel(["ow.txt", "ow.md"]) else {
+            throw SmokeFailure.failed("The Always box is not shown, unticked, only for one kind of document")
+        }
+        guard FileCommands.shared.openCountForSmoke == 0 else { throw SmokeFailure.failed("Other… cancelled opened files") }
+    }
+
+    /// A real mount, from a WebDAV server the test runs on this Mac (scripts/webdav-smoke.sh).
+    private func testWebDAV(_ browser: ExplorerWindowController, root: URL, server: String, share: URL) async throws {
+        let fm = FileManager.default
+        let tabsBefore = Set(browser.workspace.tabs.map(\.id))
+        SystemVolumeController.guestForSmoke = true
+        defer { SystemVolumeController.guestForSmoke = false }
+        browser.systemVolumes.connect(server)
+        try await waitForCondition("WebDAV mounted and opened in a tab", timeout: .seconds(60)) {
+            browser.workspace.tabs.contains { !tabsBefore.contains($0.id) && $0.session.history.current.url.path.hasPrefix("/Volumes/") }
+        }
+        guard let tab = browser.workspace.tabs.first(where: { !tabsBefore.contains($0.id) }) else { throw SmokeFailure.failed("No tab for the mount") }
+        browser.selectTab(id: tab.id)
+        let mount = tab.session.history.current.url
+        print("WebDAV mounted at \(mount.path)")
+        let started = ContinuousClock.now
+        try await waitForCondition("remote file listed", timeout: .seconds(60)) {
+            !browser.session.isLoading && browser.visibleEntries.contains { $0.name == "remoto.txt" }
+        }
+        print("WebDAV listed in \(ContinuousClock.now - started)")
+        // In, by the app's copy.
+        let local = root.appendingPathComponent("enviado pelo app.txt")
+        try Data("do Mac para o servidor".utf8).write(to: local)
+        FileCommands.shared.claim(browser)
+        guard FileCommands.shared.transfer([local], to: mount, move: false) else { throw SmokeFailure.failed("Copy to the mount refused") }
+        try await waitForCondition("copied to the server", timeout: .seconds(30)) {
+            !FileCommands.shared.isBusy && (try? String(contentsOf: share.appendingPathComponent("enviado pelo app.txt"), encoding: .utf8)) == "do Mac para o servidor"
+        }
+        // Out, by the app's copy.
+        let back = root.appendingPathComponent("Recebido")
+        try fm.createDirectory(at: back, withIntermediateDirectories: true)
+        guard FileCommands.shared.transfer([mount.appendingPathComponent("remoto.txt")], to: back, move: false) else { throw SmokeFailure.failed("Copy from the mount refused") }
+        try await waitForCondition("copied from the server", timeout: .seconds(30)) {
+            !FileCommands.shared.isBusy && (try? String(contentsOf: back.appendingPathComponent("remoto.txt"), encoding: .utf8)) == "de dentro do servidor\n"
+        }
+        // Ejected.
+        let volume = try VolumeMount.identify(at: mount)
+        guard volume.removal != nil else { throw SmokeFailure.failed("The WebDAV mount cannot be ejected: \(volume)") }
+        browser.systemVolumes.remove(volume)
+        try await waitForCondition("ejected", timeout: .seconds(30)) { !fm.fileExists(atPath: mount.path) }
+    }
+
+    /// The tree's Network group, fed by hand (a smoke run never browses), and the hint for a
+    /// network volume that keeps loading.
+    private func testNetworkGroup(_ browser: ExplorerWindowController, root: URL) async throws {
+        var mounted: [URL] = []
+        SystemVolumeController.mountForSmoke = { mounted.append($0) }
+        defer { SystemVolumeController.mountForSmoke = nil }
+        let tree = browser.tree
+        // Opening the group starts no real browsing here.
+        tree.outline.expandItem(tree.networkGroupForSmoke)
+        guard !tree.networkBrowser.isRunning else { throw SmokeFailure.failed("A smoke run browsed the network") }
+        func lines() -> [String] { tree.networkForSmoke.map(\.title) }
+        tree.showNetwork([], state: .searching)
+        guard lines() == [L10n.text("network.searching")] else { throw SmokeFailure.failed("Searching line: \(lines())") }
+        tree.showNetwork([], state: .denied)
+        guard lines() == [L10n.text("network.denied")], tree.networkForSmoke.first?.isVirtual == true else { throw SmokeFailure.failed("Denied line: \(lines())") }
+        tree.showNetwork([], state: .ready)
+        guard lines() == [L10n.text("network.none")] else { throw SmokeFailure.failed("Nothing found line: \(lines())") }
+        var discovery = NetworkDiscovery()
+        discovery.add(.init(name: "NAS", service: .smb, host: "nas.local.", port: 445))
+        discovery.add(.init(name: "NAS", service: .webdav, host: "nas.local.", port: 8080, path: "/dav"))
+        discovery.add(.init(name: "Estúdio", service: .nfs, host: "studio.local", port: 2049))
+        tree.showNetwork(discovery.servers, state: .ready)
+        guard lines() == ["Estúdio", "NAS"], tree.networkForSmoke.allSatisfy(\.isVirtual) else { throw SmokeFailure.failed("Servers: \(lines())") }
+        // A click connects with the preferred service; the menu offers each one.
+        let nas = tree.networkForSmoke[1]
+        tree.activateNetworkForSmoke(nas)
+        guard mounted.map(\.absoluteString) == ["smb://nas.local"] else { throw SmokeFailure.failed("Click mounted \(mounted)") }
+        guard let menu = tree.networkMenuForSmoke(nas), menu.items.map(\.title) == [L10n.format("network.connect_with", "SMB"), L10n.format("network.connect_with", "WebDAV")],
+              tree.networkMenuForSmoke(tree.networkForSmoke[0]) == nil else {
+            throw SmokeFailure.failed("Server menu: \(tree.networkMenuForSmoke(nas)?.items.map(\.title) ?? [])")
+        }
+        mounted.removeAll()
+        _ = (menu.items[1].target as? NSObject)?.perform(menu.items[1].action, with: menu.items[1])
+        guard mounted.map(\.absoluteString) == ["http://nas.local:8080/dav"] else { throw SmokeFailure.failed("Menu mounted \(mounted)") }
+        // A server that goes away leaves the group.
+        discovery.remove(name: "NAS", service: .smb); discovery.remove(name: "NAS", service: .webdav)
+        tree.showNetwork(discovery.servers, state: .ready)
+        guard lines() == ["Estúdio"] else { throw SmokeFailure.failed("After a server left: \(lines())") }
+        tree.outline.collapseItem(tree.networkGroupForSmoke)
+        // A click on the Cloud storage group opens the overview and keeps the group selected.
+        let cloudRow = tree.outline.row(forItem: tree.cloudGroupForSmoke)
+        guard cloudRow >= 0 else { throw SmokeFailure.failed("No Cloud storage group in the tree") }
+        tree.outline.selectRowIndexes(IndexSet(integer: cloudRow), byExtendingSelection: false)
+        try await waitForCondition("cloud overview open") {
+            browser.session.history.current.url.scheme == RemoteLocation.scheme && !browser.session.isLoading
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        guard tree.outline.item(atRow: tree.outline.selectedRow) as AnyObject? === tree.cloudGroupForSmoke else {
+            throw SmokeFailure.failed("The Cloud storage group lost its selection (row \(tree.outline.selectedRow))")
+        }
+        // The hint: a folder counted as on the network shows it while it loads, and not after.
+        ExplorerWindowController.networkHintDelay = 0
+        let large = root.appendingPathComponent("LargeListing")
+        ExplorerWindowController.networkVolumeForSmoke = { $0.standardizedFileURL.path == large.standardizedFileURL.path }
+        defer { ExplorerWindowController.networkHintDelay = 3; ExplorerWindowController.networkVolumeForSmoke = nil }
+        let shownBefore = browser.networkHintShownForSmoke
+        browser.navigate(.visit(large))
+        try await waitForListing(browser)
+        guard browser.networkHintShownForSmoke > shownBefore, !browser.networkHintVisible else {
+            throw SmokeFailure.failed("Network hint: shown \(browser.networkHintShownForSmoke - shownBefore) times, visible after loading \(browser.networkHintVisible)")
+        }
+        // A folder that is not on the network never shows it.
+        let other = browser.networkHintShownForSmoke
+        browser.navigate(.visit(root)); try await waitForListing(browser)
+        try await Task.sleep(for: .milliseconds(200))
+        guard browser.networkHintShownForSmoke == other, !browser.networkHintVisible else { throw SmokeFailure.failed("Hint on a local folder") }
+        // The real check of this Mac's mounts: the startup disk is local.
+        guard !ExplorerWindowController.isOnNetworkVolume(URL(fileURLWithPath: "/")) || ExplorerWindowController.networkVolumeForSmoke != nil else {
+            throw SmokeFailure.failed("The startup disk counted as a network volume")
+        }
+    }
+
+    /// Connect to Server, with the system's mount replaced by a record of what it would get.
+    /// Against the throwaway sshd of scripts/sftp-test-server.sh: the connection settings, the
+    /// question about the server's key, a changed key, Forget, and saving with the Keychain.
+    private func testSFTPConnection(host: String, port: Int, user: String, key: URL, script: URL, root: String,
+                                    browser: ExplorerWindowController) async throws {
+        let service = "io.github.leoars.myexplorer.cloud.smoke-sftp"
+        let suite = "MyExplorer.Smoke.SFTP.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let accounts = CloudAccounts(defaults: defaults, useKeychain: true, keychainService: service)
+        let previous = CloudAccounts.shared
+        CloudAccounts.shared = accounts
+        let known = SFTPKnownHosts.shared
+        SFTPTrust.answerForSmoke = true
+        SFTPTrust.shownForSmoke = []
+        defer {
+            for connection in accounts.connections { try? accounts.remove(connection.id) }
+            CloudAccounts.shared = previous
+            defaults.removePersistentDomain(forName: suite)
+            SFTPTrust.answerForSmoke = nil
+            try? known.removeAll()
+        }
+        showCloudSettings(nil)
+        guard let settings = cloudSettings else { throw SmokeFailure.failed("No connection settings") }
+        let keyText = try String(contentsOf: key, encoding: .utf8)
+        try settings.fillSFTPForSmoke(host: host, port: port, user: user, start: root, keyText: keyText)
+        func run(_ action: () -> Void) async throws -> String {
+            action()
+            try await waitForCondition("SFTP finished") { !settings.isBusyForSmoke }
+            return settings.statusForSmoke
+        }
+        // The first time: asked about the key, which is then kept.
+        var said = try await run { settings.testSFTPForSmoke() }
+        guard said == L10n.text("cloud.sftp.connected"), SFTPTrust.shownForSmoke.count == 1,
+              SFTPTrust.shownForSmoke[0].hasPrefix("trust \(host):\(port) SHA256:"),
+              let first = known.entry(host: host, port: port) else {
+            throw SmokeFailure.failed("First test: \(said), shown \(SFTPTrust.shownForSmoke)")
+        }
+        // A picture of the settings, for a person to look at the layout (only when asked for).
+        if let capture = ProcessInfo.processInfo.environment["SFTP_SMOKE_CAPTURE"], let view = settings.window?.contentView,
+           let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: picture)
+            try picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: capture))
+        }
+        // Again: not asked.
+        said = try await run { settings.testSFTPForSmoke() }
+        guard said == L10n.text("cloud.sftp.connected"), SFTPTrust.shownForSmoke.count == 1 else {
+            throw SmokeFailure.failed("Second test: \(said), shown \(SFTPTrust.shownForSmoke)")
+        }
+        // The server gets another key: refused, with the alert, without connecting.
+        let rekey = Process(), output = Pipe()
+        rekey.executableURL = URL(fileURLWithPath: "/bin/bash")
+        rekey.arguments = [script.path, "rekey"]
+        rekey.standardOutput = output
+        try rekey.run(); rekey.waitUntilExit()
+        let newFingerprint = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard rekey.terminationStatus == 0, newFingerprint.hasPrefix("SHA256:"), newFingerprint != first.fingerprint else {
+            throw SmokeFailure.failed("The server's key was not replaced")
+        }
+        said = try await run { settings.testSFTPForSmoke() }
+        guard said == L10n.text("sftp.error.changed"), SFTPTrust.shownForSmoke.count == 2,
+              SFTPTrust.shownForSmoke[1] == "changed \(host):\(port) \(first.fingerprint) \(newFingerprint)",
+              known.entry(host: host, port: port) == first else {
+            throw SmokeFailure.failed("Changed key: \(said), shown \(SFTPTrust.shownForSmoke)")
+        }
+        // Forget: asked again, and the new key is kept.
+        settings.forgetServerKeyForSmoke()
+        guard settings.statusForSmoke == L10n.text("cloud.sftp.forgotten"), known.entry(host: host, port: port) == nil else {
+            throw SmokeFailure.failed("Forget: \(settings.statusForSmoke)")
+        }
+        said = try await run { settings.testSFTPForSmoke() }
+        guard said == L10n.text("cloud.sftp.connected"), SFTPTrust.shownForSmoke.count == 3,
+              known.entry(host: host, port: port)?.fingerprint == newFingerprint else {
+            throw SmokeFailure.failed("After Forget: \(said), shown \(SFTPTrust.shownForSmoke)")
+        }
+        // Connect: saved, the key in the Keychain only.
+        var opened: URL?
+        let onConnected = settings.onConnected
+        settings.onConnected = { opened = $0 }
+        defer { settings.onConnected = onConnected }
+        settings.connectSFTPForSmoke()
+        try await waitForCondition("SFTP connection saved") { opened != nil }
+        guard let saved = accounts.connections.first, accounts.connections.count == 1, saved.provider == .sftp,
+              saved.host == host, saved.sftpPort == port, saved.username == user,
+              opened == RemoteLocation.url(connectionID: saved.id) else {
+            throw SmokeFailure.failed("Saved: \(accounts.connections)")
+        }
+        let stored = try await accounts.credentials(for: saved.id)
+        let preferences = defaults.dictionaryRepresentation().description + String(decoding: defaults.data(forKey: "cloudConnections") ?? Data(), as: UTF8.self)
+        let keyBody = keyText.components(separatedBy: .newlines).filter { !$0.hasPrefix("-----") && !$0.isEmpty }.prefix(2).joined()
+        guard stored.privateKey == keyText, stored.password == nil, !preferences.contains(keyBody), !preferences.contains("PRIVATE KEY") else {
+            throw SmokeFailure.failed("The key is not only in the Keychain")
+        }
+        let rootText = root.split(separator: "/").joined(separator: "/")
+        guard accounts.address(for: RemoteLocation.url(connectionID: saved.id, key: "a b/")) == "sftp://\(user)@\(host):\(port)/\(rootText)/a b/" else {
+            throw SmokeFailure.failed("Address \(accounts.address(for: RemoteLocation.url(connectionID: saved.id)))")
+        }
+        settings.close()
+        try await testSFTPBrowsing(connection: saved, root: root, script: script, browser: browser)
+        // Removing it removes the credentials.
+        try accounts.remove(saved.id)
+        do { _ = try await accounts.credentials(for: saved.id); throw SmokeFailure.failed("Credentials left in the Keychain") }
+        catch let failure as CloudFailure where failure.reason == .authenticationRequired {}
+    }
+
+    /// Browsing the saved connection in the window (7C.3), against the same throwaway sshd.
+    private func testSFTPBrowsing(connection: CloudConnection, root: String, script: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = URL(fileURLWithPath: root).appendingPathComponent("Pasta ação", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("日本語 e acentuação".utf8).write(to: folder.appendingPathComponent("日本.txt"))
+        try Data("olá sftp\n".utf8).write(to: URL(fileURLWithPath: root).appendingPathComponent("leia.txt"))
+        try Data(count: 4096).write(to: URL(fileURLWithPath: root).appendingPathComponent("grande.bin"))
+        try Data("x".utf8).write(to: URL(fileURLWithPath: root).appendingPathComponent(".oculto"))
+        try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: URL(fileURLWithPath: root).appendingPathComponent("leia.txt").path)
+        func shell(_ argument: String) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [script.path, argument]
+            process.standardOutput = FileHandle.nullDevice
+            try process.run(); process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw SmokeFailure.failed("sftp-test-server.sh \(argument)") }
+        }
+        func names() -> [String] { browser.visibleEntries.map(\.name) }
+        let top = RemoteLocation.url(connectionID: connection.id)
+        let sheetsBefore = SFTPTrust.shownForSmoke.count
+        if browser.session.showHidden { browser.toggleHidden(nil); try await waitForListing(browser) }
+
+        // Listed in the window; the key was trusted in the settings, so nothing is asked.
+        browser.navigate(.visit(top))
+        try await waitForListing(browser)
+        guard Set(names()) == ["leia.txt", "grande.bin", "Pasta ação"], SFTPTrust.shownForSmoke.count == sheetsBefore else {
+            throw SmokeFailure.failed("SFTP listing: \(names()) \(browser.session.errorMessage ?? "")")
+        }
+        // Hidden items follow Show Hidden.
+        browser.toggleHidden(nil); try await waitForListing(browser)
+        guard names().contains(".oculto") else { throw SmokeFailure.failed("SFTP hidden: \(names())") }
+        browser.toggleHidden(nil); try await waitForListing(browser)
+        // Sorted by size and grouped by kind, as any folder.
+        // Folders stay first; by size, smallest first, the small file comes before the big one
+        // (by name it would come after).
+        browser.table.sortDescriptors = [NSSortDescriptor(key: "size", ascending: true)]
+        try await waitForCondition("SFTP sorted by size") { browser.visibleEntries.filter { !$0.isDirectory }.map(\.name) == ["leia.txt", "grande.bin"] }
+        browser.setGrouping(.kind)
+        try await waitForCondition("SFTP grouped") { browser.folderGrouping == .kind && browser.listRows.contains { if case .header = $0 { true } else { false } } }
+        browser.setGrouping(.none)
+        browser.table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+        // Into the Unicode folder and back.
+        guard let inner = browser.visibleEntries.first(where: { $0.name == "Pasta ação" }) else { throw SmokeFailure.failed("No folder") }
+        browser.navigate(.visit(inner.url)); try await waitForListing(browser)
+        guard names() == ["日本.txt"], CloudAccounts.shared.address(for: browser.session.history.current.url).hasSuffix("/Pasta ação/") else {
+            throw SmokeFailure.failed("SFTP inner: \(names())")
+        }
+        browser.navigate(.back); try await waitForListing(browser)
+        guard browser.session.history.current.url == top else { throw SmokeFailure.failed("SFTP back") }
+
+        // A file's copy is downloaded and opened (intercepted: no app opens).
+        var opened: URL?
+        FileCommands.shared.openedCopyForSmoke = { opened = $0 }
+        defer { FileCommands.shared.openedCopyForSmoke = nil }
+        guard let file = browser.visibleEntries.first(where: { $0.name == "leia.txt" }) else { throw SmokeFailure.failed("No file") }
+        FileCommands.shared.claim(browser)
+        FileCommands.shared.openRemote(file)
+        try await waitForCondition("SFTP copy opened") { opened != nil }
+        guard let copy = opened, (try? String(contentsOf: copy, encoding: .utf8)) == "olá sftp\n" else { throw SmokeFailure.failed("SFTP copy content") }
+        try? fm.removeItem(at: copy.deletingLastPathComponent())
+
+        // Properties, with the permissions.
+        FileCommands.shared.properties(file)
+        try await waitForCondition("SFTP permissions") { FileCommands.shared.propertiesTextForSmoke.contains("rw-r-----") }
+        if let sheet = browser.window?.attachedSheet { browser.window?.endSheet(sheet, returnCode: .alertFirstButtonReturn) }
+        guard FileCommands.shared.propertiesTextForSmoke.contains("sftp://") else { throw SmokeFailure.failed("SFTP properties address") }
+
+        try await testSFTPWriting(top: top, inner: inner.url, root: root, browser: browser)
+
+        // An SFTP folder kept as a favorite shows in the group and opens.
+        let shortcuts = ExplorerStyle.folderShortcuts
+        _ = shortcuts.addFavorite(inner.url)
+        defer { shortcuts.removeFavorite(inner.url) }
+        guard shortcuts.isFavorite(inner.url) else { throw SmokeFailure.failed("SFTP favorite not kept") }
+        browser.navigate(.visit(inner.url)); try await waitForListing(browser)
+        guard names().contains("日本.txt") else { throw SmokeFailure.failed("SFTP favorite did not open") }
+
+        // The server down: the message and Try Again; back up, Try Again lists.
+        try shell("pause")
+        browser.refresh(nil)
+        try await waitForCondition("SFTP failure shown") { !browser.session.isLoading && browser.session.failure != nil }
+        guard !browser.errorLabel.isHidden, browser.errorLabel.stringValue.contains(L10n.text("sftp.error.unreachable")),
+              !browser.retryButton.isHidden else {
+            throw SmokeFailure.failed("SFTP failure: \(browser.errorLabel.stringValue)")
+        }
+        try shell("resume")
+        browser.retryButton.performClick(nil)
+        try await waitForListing(browser)
+        guard names().contains("日本.txt"), browser.retryButton.isHidden else { throw SmokeFailure.failed("SFTP Try Again: \(names())") }
+
+        // A key never seen: the tree (in the background) never asks; two tabs together ask once.
+        try SFTPKnownHosts.shared.forget(host: connection.host ?? "", port: connection.sftpPort)
+        await SFTPBrowsing.sessions.forget(connection.id)
+        let shown = SFTPTrust.shownForSmoke.count
+        do {
+            _ = try await ApplicationDirectoryReader(purpose: .background).entries(at: top, showHidden: false)
+            throw SmokeFailure.failed("The tree connected to a key never seen")
+        } catch let failure as SFTPFailure {
+            guard SFTPTrust.shownForSmoke.count == shown else { throw SmokeFailure.failed("The tree asked: \(failure)") }
+        }
+        await SFTPBrowsing.sessions.forget(connection.id)
+        let tabs = browser.workspace.tabs.count
+        _ = browser.addTab(at: top)
+        _ = browser.addTab(at: top)
+        try await waitForCondition("Two SFTP tabs listed", timeout: .seconds(30)) {
+            browser.workspace.tabs.suffix(2).allSatisfy { !$0.session.isLoading && $0.session.failure == nil && !$0.session.entries.isEmpty }
+        }
+        guard browser.workspace.tabs.count == tabs + 2, SFTPTrust.shownForSmoke.count == shown + 1 else {
+            throw SmokeFailure.failed("Two tabs asked \(SFTPTrust.shownForSmoke.count - shown) times")
+        }
+        for tab in browser.workspace.tabs.suffix(2) { browser.closeTab(id: tab.id) }
+        browser.navigate(.visit(URL(fileURLWithPath: NSTemporaryDirectory()))); try await waitForListing(browser)
+        await SFTPBrowsing.sessions.forget(connection.id)
+    }
+
+    /// Writing on the server (7C.4): paste in, a conflict kept as "(2)", back to this Mac, moved
+    /// within, New Folder discarded, rename onto a name in use, delete asked for good, a big upload
+    /// stopped, and the commands of this Mac only staying off.
+    private func testSFTPWriting(top: URL, inner: URL, root: String, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default, commands = FileCommands.shared
+        let here = fm.temporaryDirectory.appendingPathComponent("sftp-smoke-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        try fm.createDirectory(at: here.appendingPathComponent("Pasta local/sub"), withIntermediateDirectories: true)
+        try Data("de cá".utf8).write(to: here.appendingPathComponent("enviado.txt"))
+        try Data("fundo".utf8).write(to: here.appendingPathComponent("Pasta local/sub/fundo.txt"))
+        commands.errorsForSmoke = []
+        var answers: [NSApplication.ModalResponse] = []
+        commands.answerForSmoke = { _ in answers.isEmpty ? .alertFirstButtonReturn : answers.removeFirst() }
+        commands.askedForSmoke = []
+        defer {
+            commands.answerForSmoke = nil; commands.errorsForSmoke = nil
+            try? fm.removeItem(at: here)
+        }
+        let server = URL(fileURLWithPath: root)
+        func idle() async throws { try await waitForCondition("SFTP operation", timeout: .seconds(30)) { !commands.isBusy } }
+        func onServer(_ path: String) -> Bool { fm.fileExists(atPath: server.appendingPathComponent(path).path) }
+        commands.claim(browser)
+
+        // Paste a file and a folder in.
+        guard commands.canTransfer([here.appendingPathComponent("enviado.txt")], to: top, move: false) else { throw SmokeFailure.failed("SFTP paste refused") }
+        commands.transfer([here.appendingPathComponent("enviado.txt"), here.appendingPathComponent("Pasta local")], to: top, move: false)
+        try await idle()
+        guard (try? String(contentsOf: server.appendingPathComponent("enviado.txt"), encoding: .utf8)) == "de cá",
+              onServer("Pasta local/sub/fundo.txt"), commands.errorsForSmoke == [] else {
+            throw SmokeFailure.failed("SFTP paste: \(commands.errorsForSmoke ?? [])")
+        }
+        // Again: the conflict is asked, kept both as "(2)".
+        answers = [.alertSecondButtonReturn]
+        commands.transfer([here.appendingPathComponent("enviado.txt")], to: top, move: false)
+        try await idle()
+        guard onServer("enviado (2).txt"), commands.askedForSmoke.contains(where: { $0.hasPrefix(L10n.text("cloud.conflict.title")) }) else {
+            throw SmokeFailure.failed("SFTP keep both: \(commands.askedForSmoke)")
+        }
+        // Back to this Mac (what a drag to a local list does), with an SFTP row draggable.
+        browser.navigate(.reload); try await waitForListing(browser)
+        guard let row = browser.visibleEntries.firstIndex(where: { $0.name == "enviado.txt" }).flatMap({ browser.row(forEntry: $0) }),
+              browser.tableView(browser.table, pasteboardWriterForRow: row) != nil else { throw SmokeFailure.failed("SFTP row not draggable") }
+        let back = here.appendingPathComponent("volta", isDirectory: true)
+        try fm.createDirectory(at: back, withIntermediateDirectories: true)
+        commands.transfer([RemoteLocation.url(connectionID: RemoteLocation.parse(top)!.connectionID, key: "Pasta local/")], to: back, move: false)
+        try await idle()
+        guard (try? String(contentsOf: back.appendingPathComponent("Pasta local/sub/fundo.txt"), encoding: .utf8)) == "fundo" else {
+            throw SmokeFailure.failed("SFTP download: \(commands.errorsForSmoke ?? [])")
+        }
+        // Cut and paste within the server: a rename, nothing copied.
+        let id = RemoteLocation.parse(top)!.connectionID
+        let moving = FileEntry(url: RemoteLocation.url(connectionID: id, key: "enviado (2).txt"), name: "enviado (2).txt", isDirectory: false)
+        guard commands.canCut([moving]), commands.canTransfer([moving.url], to: inner, move: true),
+              !commands.canTransfer([moving.url], to: back, move: true) else { throw SmokeFailure.failed("SFTP cut rules") }
+        commands.transfer([moving.url], to: inner, move: true)
+        try await idle()
+        guard onServer("Pasta ação/enviado (2).txt"), !onServer("enviado (2).txt") else { throw SmokeFailure.failed("SFTP move") }
+        // New Folder, made at once; Escape takes it away while empty.
+        guard commands.canCreateFolder(in: top) else { throw SmokeFailure.failed("SFTP New Folder off") }
+        commands.newFolder(in: top)
+        try await idle()
+        let made = L10n.text("folder.default")
+        guard onServer(made) else { throw SmokeFailure.failed("SFTP New Folder: \(commands.errorsForSmoke ?? [])") }
+        commands.discardNewFolder(RemoteLocation.url(connectionID: id, key: made + "/"))
+        try await idle()
+        guard !onServer(made) else { throw SmokeFailure.failed("SFTP New Folder not discarded") }
+        // Rename onto a name in use: refused, nothing replaced.
+        let renaming = FileEntry(url: RemoteLocation.url(connectionID: id, key: "enviado.txt"), name: "enviado.txt", isDirectory: false)
+        commands.rename(renaming, to: "leia.txt")
+        try await idle()
+        guard onServer("enviado.txt"), (try? String(contentsOf: server.appendingPathComponent("leia.txt"), encoding: .utf8)) == "olá sftp\n",
+              commands.errorsForSmoke?.last == L10n.text("error.conflict") else {
+            throw SmokeFailure.failed("SFTP rename conflict: \(commands.errorsForSmoke ?? [])")
+        }
+        commands.rename(renaming, to: "renomeado.txt")
+        try await idle()
+        guard onServer("renomeado.txt"), !onServer("enviado.txt") else { throw SmokeFailure.failed("SFTP rename") }
+        // Delete: always asked, saying it is for good; Cancel changes nothing, Delete deletes.
+        let savedConfirm = ExplorerStyle.browserPreferences.confirmDeletion
+        ExplorerStyle.browserPreferences.confirmDeletion = false
+        defer { ExplorerStyle.browserPreferences.confirmDeletion = savedConfirm }
+        let doomed = FileEntry(url: RemoteLocation.url(connectionID: id, key: "Pasta local/"), name: "Pasta local", isDirectory: true)
+        commands.askedForSmoke = []
+        answers = [.alertFirstButtonReturn]
+        commands.trash([doomed])
+        try await idle()
+        guard onServer("Pasta local/sub/fundo.txt"), commands.askedForSmoke.last?.contains(L10n.text("sftp.delete.final")) == true else {
+            throw SmokeFailure.failed("SFTP delete not asked: \(commands.askedForSmoke)")
+        }
+        answers = [.alertSecondButtonReturn]
+        commands.trash([doomed])
+        try await idle()
+        guard !onServer("Pasta local") else { throw SmokeFailure.failed("SFTP delete: \(commands.errorsForSmoke ?? [])") }
+        // A big upload stopped: nothing half-written left.
+        let big = here.appendingPathComponent("grande-envio.bin")
+        try Data(count: 128 * 1024 * 1024).write(to: big)
+        commands.transfer([big], to: top, move: false)
+        try await waitForCondition("SFTP upload under way") {
+            ((try? fm.contentsOfDirectory(atPath: root)) ?? []).contains { $0.hasPrefix(".grande-envio.bin.") }
+        }
+        commands.cancelAllForSmoke()
+        try await idle()
+        let leftovers = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).filter { $0.contains("grande-envio") }
+        guard leftovers.isEmpty else { throw SmokeFailure.failed("SFTP stopped upload left \(leftovers)") }
+        // The commands of this Mac only stay off for an item on the server.
+        browser.navigate(.reload); try await waitForListing(browser)
+        guard let index = browser.visibleEntries.firstIndex(where: { $0.name == "renomeado.txt" }) else { throw SmokeFailure.failed("No renamed file") }
+        browser.selectEntries(IndexSet(integer: index))
+        let localOnly: [Selector] = [#selector(ExplorerWindowController.duplicateFiles(_:)), #selector(ExplorerWindowController.makeAliases(_:)),
+                                     #selector(ExplorerWindowController.compressFiles(_:)), #selector(ExplorerWindowController.openWith(_:)),
+                                     #selector(ExplorerWindowController.extractFile(_:))]
+        for action in localOnly {
+            let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+            item.target = browser
+            browser.table.menu?.addItem(item)
+            defer { browser.table.menu?.removeItem(item) }
+            guard !browser.validateMenuItem(item) else { throw SmokeFailure.failed("\(action) on for an SFTP item") }
+        }
+    }
+
+    private func testNetwork(_ browser: ExplorerWindowController) async throws {
+        var mounted: [URL] = []
+        SystemVolumeController.mountForSmoke = { mounted.append($0) }
+        defer { SystemVolumeController.mountForSmoke = nil; SystemVolumeController.ftpAnswerForSmoke = nil }
+        let volumes = browser.systemVolumes
+        for (input, expected) in [("SMB://NAS/Fotos/", "smb://nas/Fotos"), ("nfs://server.local/exports/data", "nfs://server.local/exports/data"),
+                                  ("https://cloud.example.com/dav/files", "https://cloud.example.com/dav/files"), ("http://127.0.0.1:8088/dav", "http://127.0.0.1:8088/dav")] {
+            mounted.removeAll()
+            volumes.connect(input)
+            guard mounted.map(\.absoluteString) == [expected] else { throw SmokeFailure.failed("\(input) mounted \(mounted)") }
+        }
+        // SFTP: the app's own connection, its settings filled in from the address; nothing mounted.
+        mounted.removeAll()
+        volumes.connect("sftp://ana@Files.Example.org:2222/srv/dados")
+        guard mounted.isEmpty, volumes.lastMessageForSmoke == "sftp:files.example.org",
+              let settings = cloudSettings, settings.window?.isVisible == true,
+              settings.sftpFieldsForSmoke == ["files.example.org", "2222", "ana", "/srv/dados"] else {
+            throw SmokeFailure.failed("sftp:// did not open the settings filled in: \(cloudSettings?.sftpFieldsForSmoke ?? [])")
+        }
+        settings.close()
+        // AFP: explained, nothing mounted; an identity in the address is refused.
+        for (input, key) in [("afp://old-mac/Share", "server.afp"), ("smb://me:secret@nas/Share", "server.address")] {
+            mounted.removeAll()
+            volumes.connect(input)
+            guard mounted.isEmpty, volumes.lastMessageForSmoke == L10n.text(key) else {
+                throw SmokeFailure.failed("\(input): mounted \(mounted), said \(volumes.lastMessageForSmoke ?? "nothing")")
+            }
+        }
+        // FTP: asked about the first time; refused, nothing is mounted; accepted, it is, and not asked again.
+        SystemVolumeController.ftpAnswerForSmoke = false
+        mounted.removeAll()
+        volumes.connect("ftp://ftp.example.org/pub")
+        guard mounted.isEmpty, volumes.lastMessageForSmoke == L10n.format("server.ftp_warning", "ftp.example.org") else { throw SmokeFailure.failed("FTP not asked about") }
+        SystemVolumeController.ftpAnswerForSmoke = true
+        volumes.connect("ftp://ftp.example.org/pub")
+        guard mounted.map(\.absoluteString) == ["ftp://ftp.example.org/pub"] else { throw SmokeFailure.failed("FTP accepted but not mounted") }
+        SystemVolumeController.ftpAnswerForSmoke = false
+        mounted.removeAll()
+        volumes.connect("ftp://ftp.example.org/pub")
+        guard mounted.count == 1 else { throw SmokeFailure.failed("FTP asked again for a recent server") }
+        // The recent servers, newest first, with every protocol, in the smoke test's own preferences.
+        let recent = SystemVolumeController.defaults.stringArray(forKey: "network.recentServers") ?? []
+        guard recent.first == "ftp://ftp.example.org/pub", recent.contains("smb://nas/Fotos"), recent.contains("nfs://server.local/exports/data"),
+              SystemVolumeController.defaults !== UserDefaults.standard else {
+            throw SmokeFailure.failed("Recent servers: \(recent)")
+        }
+    }
+
+    /// Grouping, with the date groups made against a clock given here.
+    private func testGrouping(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("Grouping")
+        try fm.createDirectory(at: folder.appendingPathComponent("Pasta"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        var calendar = Calendar.current
+        calendar.locale = L10n.current.locale
+        let today = calendar.date(from: DateComponents(year: 2026, month: 11, day: 18, hour: 12))!
+        ExplorerWindowController.groupingClockForSmoke = { today }
+        defer { ExplorerWindowController.groupingClockForSmoke = nil }
+        func make(_ name: String, size: Int, daysAgo: Double) throws {
+            let url = folder.appendingPathComponent(name)
+            if !fm.fileExists(atPath: url.path) { try Data(repeating: 1, count: size).write(to: url) }
+            try fm.setAttributes([.modificationDate: today.addingTimeInterval(-daysAgo * 86_400 - 3_600)], ofItemAtPath: url.path)
+        }
+        try make("today.txt", size: 10, daysAgo: 0)
+        try make("empty.txt", size: 0, daysAgo: 0)
+        try make("yesterday.txt", size: 20 * 1024, daysAgo: 1)
+        try make("big.bin", size: 2 * 1024 * 1024, daysAgo: 1)
+        try make("Pasta", size: 0, daysAgo: 1)
+        try make("old.txt", size: 5, daysAgo: 2_000)
+        browser.setViewMode(.details)
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        guard browser.folderGrouping == .none, browser.listGroups.isEmpty else { throw SmokeFailure.failed("A new folder started grouped") }
+        func groups() -> [String] { browser.listGroups.map(\.id) }
+        func id(_ name: String) -> String { folder.appendingPathComponent(name).explorerIdentity }
+        func row(_ name: String) -> Int? { browser.row(forID: id(name)) }
+        func idle() async throws { try await Task.sleep(for: .milliseconds(300)); try await waitForListing(browser) }
+        // From View > Group By, as a menu item.
+        let items = ExplorerWindowController.groupItems(target: browser)
+        guard let byDate = items.first(where: { $0.title == L10n.text("group.by.modified") }), browser.validateMenuItem(byDate) else {
+            throw SmokeFailure.failed("Group By > Date modified missing or disabled in Details")
+        }
+        browser.groupBy(byDate)
+        guard groups() == ["modified.today", "modified.yesterday", "modified.longAgo"], browser.listGroups.map(\.count) == [2, 3, 1],
+              browser.validateMenuItem(byDate), byDate.state == .on else {
+            throw SmokeFailure.failed("Date groups: \(groups()) \(browser.listGroups.map(\.count))")
+        }
+        guard browser.tableView(browser.table, isGroupRow: 0), !browser.tableView(browser.table, isGroupRow: 1),
+              !browser.tableView(browser.table, shouldSelectRow: 0), browser.table.numberOfRows == 9,
+              let header = browser.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? GroupHeaderView,
+              header.title.stringValue == L10n.text("group.modified.today") + " (" + L10n.current.number(2) + ")" else {
+            throw SmokeFailure.failed("Header rows: \(browser.table.numberOfRows) rows, \(String(describing: browser.table.view(atColumn: 0, row: 0, makeIfNecessary: true)))")
+        }
+        // Select All and the arrows pass over the headers.
+        browser.window?.makeFirstResponder(browser.table)
+        browser.table.selectAll(nil)
+        let headers = IndexSet([0, 3, 7])
+        guard browser.selectedEntryIndexes.count == 6, browser.table.selectedRowIndexes.isDisjoint(with: headers) else {
+            throw SmokeFailure.failed("Select All took \(Array(browser.table.selectedRowIndexes))")
+        }
+        func arrow(_ code: UInt16) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                                         windowNumber: browser.window?.windowNumber ?? 0, context: nil,
+                                         characters: String(UnicodeScalar(code == 125 ? NSDownArrowFunctionKey : NSUpArrowFunctionKey)!),
+                                         charactersIgnoringModifiers: String(UnicodeScalar(code == 125 ? NSDownArrowFunctionKey : NSUpArrowFunctionKey)!),
+                                         isARepeat: false, keyCode: code)!
+            browser.table.keyDown(with: event)
+        }
+        browser.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        arrow(125)
+        guard browser.table.selectedRow == 4 else { throw SmokeFailure.failed("Down from the end of a group went to row \(browser.table.selectedRow)") }
+        arrow(126)
+        guard browser.table.selectedRow == 2 else { throw SmokeFailure.failed("Up into the group above went to row \(browser.table.selectedRow)") }
+        // Collapsed: its items are not rows, nor selected; expanded again.
+        browser.table.selectRowIndexes(IndexSet([1, 4]), byExtendingSelection: false)
+        browser.toggleGroup("modified.yesterday")
+        guard browser.table.numberOfRows == 6, row("yesterday.txt") == nil, browser.selectedListEntries.count == 1 else {
+            throw SmokeFailure.failed("Collapsing left \(browser.table.numberOfRows) rows, \(browser.selectedListEntries.map(\.name)) selected")
+        }
+        browser.toggleGroup("modified.yesterday")
+        guard browser.table.numberOfRows == 9, row("yesterday.txt") != nil else { throw SmokeFailure.failed("Expanding again") }
+        // A drop on a header goes into the folder shown.
+        let board = NSPasteboard(name: .init("MyExplorer.GroupingSmoke.\(UUID())"))
+        defer { board.releaseGlobally() }
+        let source = root.appendingPathComponent("grouping-drop.txt")
+        try Data("d".utf8).write(to: source)
+        defer { try? fm.removeItem(at: source) }
+        board.clearContents(); board.writeObjects([source as NSURL])
+        let info = SmokeDraggingInfo(pasteboard: board, window: browser.window)
+        guard !browser.tableView(browser.table, validateDrop: info, proposedRow: 3, proposedDropOperation: .on).isEmpty else {
+            throw SmokeFailure.failed("A drop on a header was refused")
+        }
+        // A collapsed group stays collapsed through a new reading of the folder.
+        browser.toggleGroup("modified.longAgo")
+        try make("new.txt", size: 1, daysAgo: 0)
+        try await waitForCondition("new item listed in its group") { row("new.txt") != nil && browser.listGroups.first?.count == 3 }
+        guard row("old.txt") == nil, groups().contains("modified.longAgo") else { throw SmokeFailure.failed("A new reading expanded the collapsed group") }
+        browser.toggleGroup("modified.longAgo")
+        // After a deletion, the next item in the order shown, across a header.
+        browser.table.deselectAll(nil)
+        let lastToday = browser.listGroups[0].indexes.last.map { browser.visibleEntries[$0] }
+        let firstYesterday = browser.listGroups[1].indexes.first.map { browser.visibleEntries[$0] }
+        let beforeLast = browser.listGroups[0].indexes.dropLast().last.map { browser.visibleEntries[$0] }
+        guard let lastToday, let firstYesterday, let beforeLast else { throw SmokeFailure.failed("Groups too small for the deletion check") }
+        browser.itemsRemoved([lastToday.id])
+        guard let anchor = browser.deletionAnchorForSmoke, anchor.below == firstYesterday.id, anchor.above == beforeLast.id else {
+            throw SmokeFailure.failed("After a deletion: \(String(describing: browser.deletionAnchorForSmoke)), wanted \(firstYesterday.name) below and \(beforeLast.name) above")
+        }
+        browser.navigate(.reload); try await waitForListing(browser)
+        // Size, kind and tag.
+        browser.setGrouping(.size)
+        guard groups() == ["size.empty", "size.tiny", "size.small", "size.medium", "size.unspecified"] else { throw SmokeFailure.failed("Size groups: \(groups())") }
+        browser.setGrouping(.kind)
+        guard groups().first == "kind.folder" else { throw SmokeFailure.failed("Kind groups: \(groups())") }
+        for (name, tag) in [("today.txt", "Projeto\n4"), ("old.txt", "Casa\n6")] {
+            let data = try PropertyListSerialization.data(fromPropertyList: [tag], format: .binary, options: 0)
+            _ = data.withUnsafeBytes { setxattr(folder.appendingPathComponent(name).path, FinderTags.attribute, $0.baseAddress, data.count, 0, XATTR_NOFOLLOW) }
+        }
+        try await idle()
+        browser.setGrouping(.tags)
+        try await waitForCondition("tag groups") { groups() == ["tags.casa", "tags.projeto", "tags.none"] }
+        // Kept for the folder: away and back.
+        browser.setGrouping(.modified)
+        browser.navigate(.visit(root)); try await waitForListing(browser)
+        guard browser.listGroups.isEmpty else { throw SmokeFailure.failed("The grouping leaked into another folder") }
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        guard browser.folderGrouping == .modified, groups().first == "modified.today" else { throw SmokeFailure.failed("The grouping was not kept for the folder") }
+        // The icon views that fill rows: the same groups, with headers over their rows.
+        for mode in [FileViewMode.largeIcons, .smallIcons] {
+            browser.table.deselectAll(nil)
+            browser.setViewMode(mode)
+            browser.grid.settle()
+            let geometry = browser.grid.currentGeometry
+            let headers = browser.grid.headerViewsForSmoke
+            guard groups().first == "modified.today", headers.count == browser.listGroups.count,
+                  headers.first?.frame == geometry.headerFrame(at: 0), geometry.headerFrame(at: 0).minY == GridGeometry.defaultInset,
+                  geometry.frame(at: 0).minY == GridGeometry.defaultInset + FileGridView.headerHeight,
+                  headers.first?.title.stringValue == L10n.text("group.modified.today") + " (" + L10n.current.number(browser.listGroups[0].count) + ")",
+                  browser.validateMenuItem(byDate) else {
+                throw SmokeFailure.failed("\(mode) groups: \(groups()), \(headers.count) headers at \(headers.first?.frame ?? .zero)")
+            }
+            // Select All takes the items only; the arrows cross into the next group.
+            browser.window?.makeFirstResponder(browser.grid)
+            browser.grid.selectAll(nil)
+            guard browser.selectedEntryIndexes.count == browser.visibleEntries.count else { throw SmokeFailure.failed("\(mode): Select All took \(browser.selectedEntryIndexes.count)") }
+            let lastOfFirst = browser.listGroups[0].indexes.last!
+            browser.selectEntries(IndexSet(integer: lastOfFirst))
+            let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                                        windowNumber: browser.window?.windowNumber ?? 0, context: nil,
+                                        characters: String(UnicodeScalar(NSDownArrowFunctionKey)!), charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+                                        isARepeat: false, keyCode: 125)!
+            browser.grid.keyDown(with: down)
+            guard let moved = browser.selectedEntryIndexes.first, browser.listGroups[1].indexes.contains(moved) else {
+                throw SmokeFailure.failed("\(mode): down from the first group went to \(browser.selectedListEntries.map(\.name))")
+            }
+            // A click on a header collapses its group; again expands it.
+            let shownBefore = browser.gridItems.count
+            headers[1].onToggle?()
+            guard browser.gridItems.count == shownBefore - browser.listGroups[1].count, browser.grid.headerViewsForSmoke[1].disclosure.state == .off else {
+                throw SmokeFailure.failed("\(mode): collapsing from the header")
+            }
+            browser.grid.headerViewsForSmoke[1].onToggle?()
+            guard browser.gridItems.count == shownBefore else { throw SmokeFailure.failed("\(mode): expanding from the header") }
+            // A drop on a header goes into the folder shown.
+            browser.grid.settle()
+            let headerFrame = browser.grid.currentGeometry.headerFrame(at: 1)
+            var gridInfo = SmokeDraggingInfo(pasteboard: board, window: browser.window)
+            gridInfo.draggingLocation = browser.grid.convert(NSPoint(x: headerFrame.midX, y: headerFrame.midY), to: nil)
+            var path = NSIndexPath(forItem: 0, inSection: 0)
+            var operation = NSCollectionView.DropOperation.on
+            let accepted = withUnsafeMutablePointer(to: &path) { pointer in
+                browser.collectionView(browser.grid, validateDrop: gridInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer(pointer), dropOperation: &operation)
+            }
+            guard !accepted.isEmpty, browser.grid.headerIndex(at: NSPoint(x: headerFrame.midX, y: headerFrame.midY)) == 1 else {
+                throw SmokeFailure.failed("\(mode): a drop on a header was refused")
+            }
+            _ = gridInfo
+        }
+        // Between the icons and Details: the groups, the collapsed ones and the selection stay.
+        browser.toggleGroup("modified.longAgo")
+        let kept = browser.listGroups[1].indexes.first!
+        browser.selectEntries(IndexSet(integer: kept))
+        let keptName = browser.visibleEntries[kept].name
+        browser.setViewMode(.details)
+        guard groups().first == "modified.today", row("old.txt") == nil, browser.selectedListEntries.map(\.name) == [keptName] else {
+            throw SmokeFailure.failed("Back in Details: \(groups()), old.txt row \(String(describing: row("old.txt"))), selected \(browser.selectedListEntries.map(\.name))")
+        }
+        browser.setViewMode(.largeIcons)
+        guard browser.grid.headerViewsForSmoke.last?.disclosure.state == .off, browser.selectedListEntries.map(\.name) == [keptName] else {
+            throw SmokeFailure.failed("Back in the icons: the collapsed group or the selection was lost")
+        }
+        browser.toggleGroup("modified.longAgo")
+        // List fills columns: no groups there, and the menu says where they are.
+        browser.setViewMode(.list)
+        guard browser.listGroups.isEmpty, browser.table.numberOfRows == browser.visibleEntries.count, !browser.validateMenuItem(byDate),
+              byDate.toolTip == L10n.text("group.unavailable_mode") else {
+            throw SmokeFailure.failed("List grouped or the menu enabled there")
+        }
+        browser.setViewMode(.details)
+        guard groups().first == "modified.today" else { throw SmokeFailure.failed("Details lost its groups after List") }
+        browser.setGrouping(.none)
+        guard browser.listGroups.isEmpty, ExplorerStyle.folderGroupings.grouping(for: folder.explorerIdentity) == .none else { throw SmokeFailure.failed("Grouping not cleared") }
+    }
+
+    /// Tags: the attribute written here directly, as the Finder writes it.
+    private func testTags(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("Tags")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        func write(_ name: String, _ strings: [String]) throws {
+            let url = folder.appendingPathComponent(name)
+            if !fm.fileExists(atPath: url.path) { try Data().write(to: url) }
+            let data = try PropertyListSerialization.data(fromPropertyList: strings, format: .binary, options: 0)
+            guard data.withUnsafeBytes({ setxattr(url.path, FinderTags.attribute, $0.baseAddress, data.count, 0, XATTR_NOFOLLOW) }) == 0 else {
+                throw SmokeFailure.failed("Could not tag \(name)")
+            }
+        }
+        let red = L10n.text("tag.color.red"), green = L10n.text("tag.color.green")
+        try write("red.txt", [red + "\n6"])
+        try write("custom.txt", ["Projeto\n4"])
+        try write("plain.txt", ["SemCor\n0"])
+        try write("four.txt", ["a\n6", "b\n7", "c\n2", "d\n4"])
+        try Data().write(to: folder.appendingPathComponent("none.txt"))
+        browser.setViewMode(.details)
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        func id(_ name: String) -> String { folder.appendingPathComponent(name).explorerIdentity }
+        func cell(_ name: String) -> FileNameCell? {
+            guard let row = browser.row(forID: id(name)) else { return nil }
+            let column = browser.table.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
+            return browser.table.view(atColumn: column, row: row, makeIfNecessary: true) as? FileNameCell
+        }
+        func colors(_ name: String) -> [NSColor] { cell(name)?.tagDots.colors ?? [] }
+        try await waitForCondition("tags read") {
+            !browser.tagReadingPending && browser.tagsShown(for: id("four.txt")).count == 4 && colors("red.txt") == [.systemRed]
+        }
+        print("Tags read: \(browser.lastTagBatch.count) items in \(browser.lastTagBatch.duration)")
+        guard colors("custom.txt") == [.systemBlue], colors("plain.txt").isEmpty, colors("none.txt").isEmpty,
+              colors("four.txt") == [.systemRed, .systemOrange, .systemGreen],
+              cell("plain.txt")?.tagDots.accessibilityLabel() == L10n.format("tag.accessibility", "SemCor"),
+              cell("four.txt")?.tagDots.accessibilityLabel() == L10n.format("tag.accessibility", "a, b, c, d"),
+              cell("none.txt")?.tagDots.isAccessibilityElement() == false else {
+            throw SmokeFailure.failed("Tag dots: custom \(colors("custom.txt")), plain \(colors("plain.txt")), four \(colors("four.txt")), label \(cell("plain.txt")?.tagDots.accessibilityLabel() ?? "nil")")
+        }
+        // Seen tags: the custom ones, not the system colour names.
+        let seen = FinderTagStyle.seen.tags.map(\.name)
+        guard seen.contains("Projeto"), seen.contains("SemCor"), !seen.contains(red) else { throw SmokeFailure.failed("Seen tags: \(seen)") }
+        // Added through the gate, as the tag editor does: the colour of its system name, the others kept.
+        let custom = folder.appendingPathComponent("custom.txt")
+        let color = FinderTagStyle.color(forNew: green)
+        try await AppAutomation.commands.changeTag(green, add: true, color: color, at: custom)
+        NotificationCenter.default.post(name: SearchTagEditor.tagsChanged, object: nil, userInfo: ["urls": [custom]])
+        try await waitForCondition("new tag shown") { colors("custom.txt") == [.systemBlue, .systemGreen] }
+        guard try FinderTags.readDetailed(custom) == [FinderTag(name: "Projeto", color: .blue), FinderTag(name: green, color: .green)] else {
+            throw SmokeFailure.failed("Adding a tag changed the others: \(try FinderTags.readDetailed(custom))")
+        }
+        // Changed outside the app (only the attribute): the folder is read again and the dots follow.
+        try write("plain.txt", ["Azul\n4"])
+        try await waitForCondition("outside change shown") { colors("plain.txt") == [.systemBlue] }
+        // The grid.
+        browser.setViewMode(.largeIcons)
+        try await waitForCondition("grid dots") {
+            browser.grid.visibleItems().contains { item in
+                guard let item = item as? FileGridItem, item.entryID == id("four.txt") else { return false }
+                return item.cell.tagDots.colors == [.systemRed, .systemOrange, .systemGreen]
+            }
+        }
+        browser.setViewMode(.details)
+        // The tree's Tags section: the seven colours in the Finder's order, then the tags seen.
+        try await waitForCondition("Tags section with the seen tags") { browser.tree.tagsForSmoke.contains { $0.tag.name == "Projeto" } }
+        let section = browser.tree.tagsForSmoke
+        let colours = section.filter { !$0.seen }.map(\.tag)
+        let expected = FinderTagStyle.systemColors.map { FinderTag(name: FinderTagStyle.name($0), color: $0) }
+        let seenNames = section.filter(\.seen).map(\.tag.name)
+        guard colours == expected, seenNames == seenNames.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }),
+              section.contains(where: { $0.seen && $0.tag == FinderTag(name: "Projeto", color: .blue) }),
+              !seenNames.contains(where: { name in expected.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame } }) else {
+            throw SmokeFailure.failed("Tags section: \(section.map { "\($0.tag.name)/\($0.tag.color)/\($0.seen)" })")
+        }
+        // Only a seen tag has a menu; removing it takes it out of the section.
+        guard browser.tree.tagMenuForSmoke(red) == nil, let menu = browser.tree.tagMenuForSmoke("SemCor"),
+              let remove = menu.items.first, remove.title == L10n.text("tags.remove") else { throw SmokeFailure.failed("Tag menus") }
+        _ = (remove.target as? NSObject)?.perform(remove.action, with: remove)
+        try await waitForCondition("seen tag removed") {
+            !browser.tree.tagsForSmoke.contains { $0.tag.name == "SemCor" } && !FinderTagStyle.seen.tags.contains { $0.name == "SemCor" }
+        }
+        // A click searches the Mac for the tag, keeping no search.
+        let original = browser.tree.onSavedSearch
+        defer { browser.tree.onSavedSearch = original }
+        var opened: ExplorerSavedSearch?
+        browser.tree.onSavedSearch = { opened = $0 }
+        let kept = ExplorerSearchLibrary().searches.count
+        browser.tree.openTagForSmoke(red)
+        guard let spec = opened?.spec, spec.scope == .computer, spec.tag == red, spec.name.isEmpty, spec.content.isEmpty,
+              ExplorerSearchLibrary().searches.count == kept else {
+            throw SmokeFailure.failed("A tag click opened \(String(describing: opened?.spec))")
+        }
+    }
+
+    /// Spring-loaded folders, with the setting and the clock given here (nothing written to the
+    /// system's preferences) and the drag simulated through validateDrop and acceptDrop.
+    private func testSpringLoading(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("Spring")
+        let source = root.appendingPathComponent("SpringSource")
+        for path in ["A/B", "Other"] { try fm.createDirectory(at: folder.appendingPathComponent(path), withIntermediateDirectories: true) }
+        for index in 0..<60 { try Data().write(to: folder.appendingPathComponent(String(format: "f%02d.txt", index))) }
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        let item = source.appendingPathComponent("dropped.txt")
+        try Data("d".utf8).write(to: item)
+        defer { try? fm.removeItem(at: folder); try? fm.removeItem(at: source) }
+        var now = Date(timeIntervalSinceReferenceDate: 0)
+        ExplorerWindowController.springClockForSmoke = { now }
+        ExplorerWindowController.springSettingsForSmoke = SpringLoadingSettings(enabled: true, delay: 0.5)
+        defer { ExplorerWindowController.springClockForSmoke = nil; ExplorerWindowController.springSettingsForSmoke = nil }
+        browser.setViewMode(.details)
+        // A history with a Forward entry, to see it kept.
+        browser.navigate(.visit(folder.appendingPathComponent("Other"))); try await waitForListing(browser)
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        browser.navigate(.back); try await waitForListing(browser)
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        browser.navigate(.visit(folder.appendingPathComponent("Other"))); try await waitForListing(browser)
+        browser.navigate(.back); try await waitForListing(browser)
+        func here() -> String { browser.session.history.current.url.standardizedFileURL.path }
+        /// The item's index, as the grid counts.
+        func itemIndex(_ name: String) throws -> Int {
+            guard let index = browser.visibleEntries.firstIndex(where: { $0.name == name }) else { throw SmokeFailure.failed("Missing \(name) in \(here())") }
+            return index
+        }
+        /// The item's row in the list.
+        func row(_ name: String) throws -> Int {
+            guard let row = browser.row(forEntry: try itemIndex(name)) else { throw SmokeFailure.failed("\(name) has no row in \(here())") }
+            return row
+        }
+        let board = NSPasteboard(name: .init("MyExplorer.SpringSmoke.\(UUID())"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        guard board.writeObjects([item as NSURL]) else { throw SmokeFailure.failed("No drag payload") }
+        let info = SmokeDraggingInfo(pasteboard: board, window: browser.window)
+        @discardableResult
+        func hover(_ name: String?, after seconds: TimeInterval) throws -> NSDragOperation {
+            now = now.addingTimeInterval(seconds)
+            let target = try name.map(row) ?? -1
+            return browser.tableView(browser.table, validateDrop: info, proposedRow: target, proposedDropOperation: target < 0 ? .above : .on)
+        }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(150)); try await waitForListing(browser) }
+        let start = folder.standardizedFileURL.path
+        // On a file, nothing opens.
+        try hover("f00.txt", after: 0); try hover("f00.txt", after: 2); try await settle()
+        guard here() == start else { throw SmokeFailure.failed("A file opened by spring loading") }
+        // Moving to another folder before the delay starts over.
+        guard try !hover("A", after: 0).isEmpty else { throw SmokeFailure.failed("Folder A refuses the drop") }
+        try hover("Other", after: 0.4); try hover("Other", after: 0.4); try await settle()
+        guard here() == start else { throw SmokeFailure.failed("A folder opened before the delay") }
+        browser.endSpringLoading(dropped: false); try await settle()
+        // Turned off: never.
+        ExplorerWindowController.springSettingsForSmoke = SpringLoadingSettings(enabled: false)
+        try hover("A", after: 0); try hover("A", after: 5); try await settle()
+        guard here() == start else { throw SmokeFailure.failed("Spring loading opened a folder while turned off") }
+        browser.endSpringLoading(dropped: false)
+        ExplorerWindowController.springSettingsForSmoke = SpringLoadingSettings(enabled: true, delay: 0.5)
+        // Two folders opened, then cancelled: back with the selection, scroll and history.
+        browser.table.selectRowIndexes(IndexSet(integer: try row("f40.txt")), byExtendingSelection: false)
+        browser.table.scrollRowToVisible(try row("f59.txt"))
+        try await Task.sleep(for: .milliseconds(200))
+        let before = browser.session.history
+        let offset = browser.listOffset
+        func jump(_ name: String, into path: String) async throws {
+            try hover(name, after: 0); try hover(name, after: 0.6)
+            try await waitForCondition("opened \(name)") { here() == path && !browser.session.isLoading }
+        }
+        try await jump("A", into: start + "/A")
+        try await jump("B", into: start + "/A/B")
+        browser.endSpringLoading(dropped: false)
+        try await waitForCondition("back where the drag began") { here() == start && !browser.session.isLoading }
+        try await Task.sleep(for: .milliseconds(300))
+        let after = browser.session.history
+        guard after.back.map(\.url) == before.back.map(\.url), after.forward.map(\.url) == before.forward.map(\.url),
+              after.current.selectedPaths == [folder.appendingPathComponent("f40.txt").explorerIdentity],
+              abs(browser.listOffset - offset) < 2, offset > 0 else {
+            throw SmokeFailure.failed("Cancel did not restore: back \(after.back.count)/\(before.back.count), forward \(after.forward.count)/\(before.forward.count), selection \(after.current.selectedPaths), offset \(browser.listOffset)/\(offset)")
+        }
+        // Opened twice, then dropped: it stays, the copy lands there, and Back retraces.
+        try await jump("A", into: start + "/A")
+        try await jump("B", into: start + "/A/B")
+        guard browser.tableView(browser.table, acceptDrop: info, row: -1, dropOperation: .on) else { throw SmokeFailure.failed("Drop refused after spring loading") }
+        browser.endSpringLoading(dropped: true)
+        try await waitForCondition("dropped into B") {
+            !FileCommands.shared.isBusy && fm.fileExists(atPath: folder.appendingPathComponent("A/B/dropped.txt").path)
+        }
+        guard here() == start + "/A/B" else { throw SmokeFailure.failed("The window left the folder of the drop") }
+        browser.navigate(.back); try await waitForListing(browser)
+        guard here() == start + "/A" else { throw SmokeFailure.failed("Back after the drop went to \(here())") }
+        browser.navigate(.back); try await waitForListing(browser)
+        guard here() == start else { throw SmokeFailure.failed("Second Back went to \(here())") }
+        try await Task.sleep(for: .milliseconds(300)); try await waitForListing(browser)
+        // A drag from the list itself: the folder opens, the cancel comes back, the item untouched.
+        let own = NSPasteboard(name: .init("MyExplorer.SpringSmoke.Own.\(UUID())"))
+        defer { own.releaseGlobally() }
+        guard let writer = browser.tableView(browser.table, pasteboardWriterForRow: try row("f10.txt")), own.writeObjects([writer]) else {
+            throw SmokeFailure.failed("No payload from the list")
+        }
+        let internalInfo = SmokeDraggingInfo(pasteboard: own, window: browser.window, source: browser.table)
+        now = now.addingTimeInterval(1)
+        _ = browser.tableView(browser.table, validateDrop: internalInfo, proposedRow: try row("A"), proposedDropOperation: .on)
+        now = now.addingTimeInterval(0.6)
+        _ = browser.tableView(browser.table, validateDrop: internalInfo, proposedRow: try row("A"), proposedDropOperation: .on)
+        try await waitForCondition("own drag opened A") { here() == start + "/A" && !browser.session.isLoading }
+        browser.endSpringLoading(dropped: false)
+        try await waitForCondition("own drag back") { here() == start && !browser.session.isLoading }
+        guard fm.fileExists(atPath: folder.appendingPathComponent("f10.txt").path), !fm.fileExists(atPath: folder.appendingPathComponent("A/f10.txt").path) else {
+            throw SmokeFailure.failed("A cancelled drag from the list moved its item")
+        }
+        // The grid: the same, by the pointer's place over the icon.
+        browser.setViewMode(.largeIcons)
+        try await Task.sleep(for: .milliseconds(400))
+        var gridInfo = SmokeDraggingInfo(pasteboard: board, window: browser.window)
+        func gridHover(_ name: String, after seconds: TimeInterval) throws {
+            now = now.addingTimeInterval(seconds)
+            let frame = browser.grid.currentGeometry.frame(at: try itemIndex(name))
+            gridInfo.draggingLocation = browser.grid.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+            var path = NSIndexPath(forItem: 0, inSection: 0)
+            var operation = NSCollectionView.DropOperation.on
+            _ = withUnsafeMutablePointer(to: &path) { pointer in
+                browser.collectionView(browser.grid, validateDrop: gridInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer(pointer), dropOperation: &operation)
+            }
+        }
+        try gridHover("A", after: 0); try gridHover("A", after: 0.6)
+        try await waitForCondition("grid opened A") { here() == start + "/A" && !browser.session.isLoading }
+        browser.endSpringLoading(dropped: false)
+        try await waitForCondition("grid back") { here() == start && !browser.session.isLoading }
+        _ = gridInfo
+        browser.setViewMode(.details)
+        try await waitForListing(browser)
+        // Tabs: resting on another tab switches to it; folders opened there and then a cancel
+        // come back to the first tab, the other one as it was; a drop stays in the new tab.
+        guard let first = browser.workspace.activeID else { throw SmokeFailure.failed("No active tab") }
+        let second = browser.addTab(at: folder)
+        try await waitForCondition("second tab read") { !second.session.isLoading }
+        browser.selectTab(id: first)
+        try await waitForListing(browser)
+        func tabHover(_ id: UUID, after seconds: TimeInterval) { now = now.addingTimeInterval(seconds); browser.springHoverTab(id) }
+        tabHover(first, after: 1); tabHover(first, after: 2)
+        guard browser.workspace.activeID == first, here() == start else { throw SmokeFailure.failed("The active tab sprang") }
+        tabHover(second.id, after: 0); tabHover(second.id, after: 0.3)
+        guard browser.workspace.activeID == first else { throw SmokeFailure.failed("A tab opened before the delay") }
+        tabHover(second.id, after: 0.3)
+        try await waitForCondition("switched to the second tab") { browser.workspace.activeID == second.id }
+        try await waitForListing(browser)
+        try await jump("A", into: start + "/A")
+        browser.endSpringLoading(dropped: false)
+        try await waitForCondition("back to the first tab") { browser.workspace.activeID == first && !browser.session.isLoading }
+        try await waitForCondition("second tab as it was") { !second.session.isLoading && second.session.history.current.url.standardizedFileURL.path == start }
+        guard here() == start, second.session.history.forward.isEmpty else { throw SmokeFailure.failed("Tabs not put back: \(here()), second \(second.session.history.current.url.path)") }
+        tabHover(second.id, after: 1); tabHover(second.id, after: 0.6)
+        try await waitForCondition("switched again") { browser.workspace.activeID == second.id }
+        browser.endSpringLoading(dropped: true)
+        try await Task.sleep(for: .milliseconds(300))
+        guard browser.workspace.activeID == second.id else { throw SmokeFailure.failed("A drop after a tab switch went back") }
+        browser.closeTab(id: second.id)
+        try await waitForCondition("second tab closed") { browser.workspace.activeID == first }
+    }
+
+    /// A locked item to the Trash: asked after the confirmation; Stop keeps it, Continue moves it,
+    /// Undo brings it back locked.
+    private func testLockedTrash(folder: URL, browser: ExplorerWindowController, select: ([String]) throws -> Void,
+                                 idle: () async throws -> Void) async throws {
+        let item = folder.appendingPathComponent("locked trash.txt")
+        try Data("t".utf8).write(to: item)
+        try FinderMetadata.setLocked(true, item)
+        defer { try? FinderMetadata.setLocked(false, item) }
+        try await idle()
+        try await waitForCondition("locked item listed") { browser.visibleEntries.contains { $0.name == "locked trash.txt" } }
+        // The operations' questions are sheets on the operations panel.
+        func question(_ title: String) -> NSWindow? {
+            NSApp.windows.first { $0.sheetParent is NSPanel && Self.sheetText($0).contains(title) }
+        }
+        func answer(_ title: String, _ code: NSApplication.ModalResponse) async throws {
+            try await waitForCondition("question: \(title)") { question(title) != nil }
+            guard let sheet = question(title) else { return }
+            sheet.sheetParent?.endSheet(sheet, returnCode: code)
+            try await waitForCondition("question answered: \(title)") { question(title) == nil }
+        }
+        let question = L10n.format("deletion.locked.one", "locked trash.txt")
+        try select(["locked trash.txt"])
+        browser.trashFiles(nil)
+        if ExplorerStyle.browserPreferences.confirmDeletion { try await answer(L10n.text("deletion.confirm"), .alertSecondButtonReturn) }
+        try await answer(question, .alertSecondButtonReturn)
+        try await idle()
+        guard FileManager.default.fileExists(atPath: item.path), FinderMetadata.isLocked(item) else { throw SmokeFailure.failed("Stop moved or unlocked the locked item") }
+        // Continue, then a stop after the unlock (as a cancel): the item stays, locked again.
+        FileCommands.stopAfterUnlockForSmoke = true
+        defer { FileCommands.stopAfterUnlockForSmoke = false }
+        try select(["locked trash.txt"])
+        browser.trashFiles(nil)
+        if ExplorerStyle.browserPreferences.confirmDeletion { try await answer(L10n.text("deletion.confirm"), .alertSecondButtonReturn) }
+        try await answer(question, .alertFirstButtonReturn)
+        try await idle()
+        guard FileManager.default.fileExists(atPath: item.path), FinderMetadata.isLocked(item) else { throw SmokeFailure.failed("A stop after the unlock left the item unlocked") }
+        FileCommands.stopAfterUnlockForSmoke = false
+        try select(["locked trash.txt"])
+        browser.trashFiles(nil)
+        if ExplorerStyle.browserPreferences.confirmDeletion { try await answer(L10n.text("deletion.confirm"), .alertSecondButtonReturn) }
+        try await answer(question, .alertFirstButtonReturn)
+        try await idle()
+        try await waitForCondition("locked item in the Trash") { !FileManager.default.fileExists(atPath: item.path) }
+        browser.undoFileOperation(nil)
+        try await idle()
+        try await waitForCondition("locked item back, locked") { FileManager.default.fileExists(atPath: item.path) && FinderMetadata.isLocked(item) }
+    }
+
+    private static func sheetText(_ sheet: NSWindow?) -> String {
+        func texts(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts) }
+        return sheet?.contentView.map(texts)?.joined(separator: "\n") ?? ""
+    }
+
+    /// Properties: Locked and Comments written to the item, shown again, taken off, and Cancel
+    /// writing nothing.
+    private func testLockedAndComments(folder: URL, browser: ExplorerWindowController, select: ([String]) throws -> Void,
+                                       idle: () async throws -> Void) async throws {
+        let item = folder.appendingPathComponent("meta.txt")
+        try Data("m".utf8).write(to: item)
+        defer { try? FinderMetadata.setLocked(false, item) }
+        try await idle()
+        try await waitForCondition("meta.txt listed") { browser.visibleEntries.contains { $0.name == "meta.txt" } }
+        func open() async throws -> PropertiesFinderFields {
+            try select(["meta.txt"])
+            browser.properties(nil)
+            try await waitForCondition("properties with Locked and Comments") {
+                browser.window?.attachedSheet != nil && FileCommands.shared.propertiesFields?.loaded != nil
+            }
+            return FileCommands.shared.propertiesFields!
+        }
+        func close(_ code: Int) async throws {
+            guard let sheet = browser.window?.attachedSheet else { throw SmokeFailure.failed("No Properties sheet") }
+            browser.window?.endSheet(sheet, returnCode: NSApplication.ModalResponse(code))
+            try await waitForCondition("properties closed") { browser.window?.attachedSheet == nil }
+            try await idle()
+        }
+        let ok = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        let cancel = NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1
+        var fields = try await open()
+        guard fields.locked.isEnabled, fields.locked.state == .off, fields.comment.string.isEmpty, fields.locked.toolTip == L10n.text("properties.locked_help") else {
+            throw SmokeFailure.failed("Properties did not start unlocked and without a comment")
+        }
+        fields.locked.state = .on; fields.comment.string = "Relatório 報告"
+        try await close(ok)
+        try await waitForCondition("locked and commented") { FinderMetadata.isLocked(item) && FinderMetadata.comment(item) == "Relatório 報告" }
+        fields = try await open()
+        guard fields.locked.state == .on, fields.comment.string == "Relatório 報告" else { throw SmokeFailure.failed("Properties did not show the saved values") }
+        // Cancel writes nothing, even on a locked item.
+        fields.locked.state = .off; fields.comment.string = "changed"
+        try await close(cancel)
+        guard FinderMetadata.isLocked(item), FinderMetadata.comment(item) == "Relatório 報告" else { throw SmokeFailure.failed("Cancel wrote the changes") }
+        // A comment changed on a locked item, with the lock kept.
+        fields = try await open()
+        fields.comment.string = "outra nota"
+        try await close(ok)
+        try await waitForCondition("comment on a locked item") { FinderMetadata.isLocked(item) && FinderMetadata.comment(item) == "outra nota" }
+        fields = try await open()
+        fields.locked.state = .off; fields.comment.string = ""
+        try await close(ok)
+        try await waitForCondition("unlocked and without comment") { !FinderMetadata.isLocked(item) && FinderMetadata.comment(item).isEmpty }
+    }
+
+    private func testBatchRename(folder: URL, browser: ExplorerWindowController, select: ([String]) throws -> Void,
+                                 selectedNames: () -> Set<String>, exists: (String) -> Bool, idle: () async throws -> Void) async throws {
+        for name in ["p1.txt", "p2.txt", "p3.txt"] { try Data(name.utf8).write(to: folder.appendingPathComponent(name)) }
+        try await idle()
+        try await waitForCondition("batch fixtures listed") { browser.visibleEntries.contains { $0.name == "p3.txt" } }
+        try select(["p1.txt", "p2.txt", "p3.txt"])
+        guard let rename = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first(where: { $0.action == #selector(ExplorerWindowController.renameInList(_:)) }),
+              browser.validateMenuItem(rename) else { throw SmokeFailure.failed("Rename is not enabled for several items") }
+        func sheet() async throws -> BatchRenameDialog {
+            browser.renameInList(nil)
+            try await waitForCondition("batch rename sheet") { browser.window?.attachedSheet != nil && FileCommands.shared.batchRenameDialog != nil }
+            return FileCommands.shared.batchRenameDialog!
+        }
+        func end(_ dialog: BatchRenameDialog, _ code: NSApplication.ModalResponse) async throws {
+            browser.window?.endSheet(dialog.alert.window, returnCode: code)
+            try await waitForCondition("sheet closed") { browser.window?.attachedSheet !== dialog.alert.window }
+        }
+        // Format: "Photo (1)"... in list order, the button counts the items.
+        var dialog = try await sheet()
+        dialog.mode.selectItem(at: 2); dialog.base.stringValue = "Foto"; dialog.start.stringValue = "1"; dialog.update()
+        let language = L10n.current
+        guard dialog.confirmButton.isEnabled, dialog.confirmButton.title == language.text("batch.rename.button.other", language.number(3)),
+              dialog.preview.stringValue.contains("p1.txt  →  Foto (1).txt") else { throw SmokeFailure.failed("Batch preview: \(dialog.preview.stringValue)") }
+        // A name already in the folder turns the button off and says why.
+        dialog.mode.selectItem(at: 0); dialog.find.stringValue = "p1"; dialog.replacement.stringValue = "a"; dialog.update()
+        guard !dialog.confirmButton.isEnabled, dialog.preview.stringValue.contains(L10n.text("batch.rename.problem.exists")) else {
+            throw SmokeFailure.failed("A name in use did not stop the batch: \(dialog.preview.stringValue)")
+        }
+        dialog.mode.selectItem(at: 2); dialog.update()
+        try await end(dialog, .alertFirstButtonReturn)
+        try await idle()
+        try await waitForCondition("batch renamed and selected") {
+            exists("Foto (1).txt") && exists("Foto (2).txt") && exists("Foto (3).txt") && !exists("p1.txt")
+                && selectedNames() == ["Foto (1).txt", "Foto (2).txt", "Foto (3).txt"]
+        }
+        guard (try? String(contentsOf: folder.appendingPathComponent("Foto (1).txt"), encoding: .utf8)) == "p1.txt" else { throw SmokeFailure.failed("Batch rename lost the order") }
+        // Names that would become hidden are asked about; cancelling leaves everything as it was.
+        try select(["Foto (1).txt", "Foto (2).txt"])
+        dialog = try await sheet()
+        // Replacing the whole name of the first leaves ".txt": a warning beside it, the button still on.
+        dialog.mode.selectItem(at: 0); dialog.find.stringValue = "Foto (1)"; dialog.replacement.stringValue = ""; dialog.update()
+        guard dialog.confirmButton.isEnabled, dialog.plan.warnings == [.becomesHidden(".txt")],
+              dialog.preview.stringValue.contains(L10n.text("batch.rename.warning.hidden")) else {
+            throw SmokeFailure.failed("Hidden name not flagged: \(dialog.preview.stringValue)")
+        }
+        try await end(dialog, .alertFirstButtonReturn)
+        try await waitForCondition("hidden name question") { browser.window?.attachedSheet != nil }
+        if let question = browser.window?.attachedSheet { browser.window?.endSheet(question, returnCode: .alertSecondButtonReturn) }
+        try await Task.sleep(for: .milliseconds(400))
+        guard exists("Foto (1).txt"), exists("Foto (2).txt"), !exists(".txt") else { throw SmokeFailure.failed("Cancelling the hidden name question renamed items") }
+    }
+
+    private func testQuickLook(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("QuickLook")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["a.txt", "b.txt", "c.txt"] { try Data("quick look \(name)".utf8).write(to: folder.appendingPathComponent(name)) }
+        defer { try? fm.removeItem(at: folder) }
+        // The panel finds its controller through the key window: the app has to be in front, which
+        // macOS refuses while someone works in another app. Run this mode with the Mac free.
+        NSApp.activate(ignoringOtherApps: true)
+        browser.window?.makeKeyAndOrderFront(nil)
+        do { try await waitForCondition("app in front", timeout: .seconds(5)) { NSApp.isActive && NSApp.keyWindow === browser.window } }
+        catch { throw SmokeFailure.failed("Quick Look needs the app in front: macOS kept it in the background (the Mac is in use); run this mode with the Mac free") }
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        func key(_ code: UInt16, _ text: String) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: browser.window?.windowNumber ?? 0,
+                             context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+        }
+        func row(_ name: String) -> Int? { browser.visibleEntries.firstIndex { $0.name == name }.flatMap { browser.row(forEntry: $0) } }
+        func panelOpen() -> Bool {
+            QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
+                && (QLPreviewPanel.shared().currentController as AnyObject?) === browser
+        }
+        func shows(_ name: String) -> Bool { panelOpen() && browser.quickLookItems.map(\.lastPathComponent) == [name] }
+        // Nothing selected: space only beeps.
+        browser.table.deselectAll(nil)
+        browser.window?.makeFirstResponder(browser.table)
+        browser.table.keyDown(with: key(49, " "))
+        try await Task.sleep(for: .milliseconds(300))
+        guard !panelOpen() else { throw SmokeFailure.failed("Quick Look opened with nothing selected") }
+        guard let a = row("a.txt") else { throw SmokeFailure.failed("Missing Quick Look fixture") }
+        browser.table.selectRowIndexes([a], byExtendingSelection: false)
+        browser.table.keyDown(with: key(49, " "))
+        try await waitForCondition("Quick Look on a.txt") { shows("a.txt") }
+        // A space right after letters is part of a name being typed, not Quick Look.
+        QLPreviewPanel.shared().orderOut(nil)
+        try await waitForCondition("Quick Look closed for typing") { !QLPreviewPanel.shared().isVisible }
+        browser.table.keyDown(with: key(0, "a"))
+        browser.table.keyDown(with: key(49, " "))
+        try await Task.sleep(for: .milliseconds(300))
+        guard !panelOpen() else { throw SmokeFailure.failed("A space typed in a name opened Quick Look") }
+        try await Task.sleep(for: .milliseconds(1100))
+        browser.table.selectRowIndexes([a], byExtendingSelection: false)
+        browser.table.keyDown(with: key(49, " "))
+        try await waitForCondition("Quick Look on a.txt again") { shows("a.txt") }
+        // Arrows pressed with the panel in front move in the list, and the panel follows.
+        let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
+        _ = browser.previewPanel(QLPreviewPanel.shared(), handle: key(125, down))
+        try await waitForCondition("Quick Look follows to b.txt") { shows("b.txt") }
+        _ = browser.previewPanel(QLPreviewPanel.shared(), handle: key(49, " "))
+        try await waitForCondition("Quick Look closed by space") { !QLPreviewPanel.shared().isVisible }
+        // View › Quick Look does the same, and an emptied selection closes the panel.
+        let item = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first { $0.action == #selector(ExplorerWindowController.toggleQuickLook(_:)) }
+        guard let item, item.keyEquivalent == "y", item.title == L10n.text("command.quick_look"), browser.validateMenuItem(item) else { throw SmokeFailure.failed("View menu lacks Quick Look (Command+Y)") }
+        let selectedBefore = browser.table.selectedRowIndexes
+        browser.table.deselectAll(nil)
+        guard !browser.validateMenuItem(item) else { throw SmokeFailure.failed("Quick Look menu item enabled with nothing selected") }
+        browser.table.selectRowIndexes(selectedBefore, byExtendingSelection: false)
+        browser.toggleQuickLook(item)
+        try await waitForCondition("Quick Look from the menu") { shows("b.txt") }
+        browser.table.deselectAll(nil)
+        try await waitForCondition("Quick Look closed with the selection") { !QLPreviewPanel.shared().isVisible }
+        // The icon views take space too.
+        browser.setViewMode(.largeIcons)
+        try await waitForCondition("icons") { browser.fileListView === browser.grid }
+        guard let c = row("c.txt") else { throw SmokeFailure.failed("Missing Quick Look fixture") }
+        browser.table.selectRowIndexes([c], byExtendingSelection: false)
+        browser.window?.makeFirstResponder(browser.grid)
+        browser.grid.keyDown(with: key(49, " "))
+        try await waitForCondition("Quick Look from icons") { shows("c.txt") }
+        browser.grid.keyDown(with: key(49, " "))
+        try await waitForCondition("Quick Look closed from icons") { !QLPreviewPanel.shared().isVisible }
+        browser.setViewMode(.details)
+    }
+
+    private func testExternalOpen(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent("External")
+        let a = base.appendingPathComponent("A"), b = base.appendingPathComponent("B")
+        try fm.createDirectory(at: a, withIntermediateDirectories: true)
+        try fm.createDirectory(at: b, withIntermediateDirectories: true)
+        for name in ["x.txt", "y.txt", ".secret"] { try Data("t".utf8).write(to: a.appendingPathComponent(name)) }
+        defer { try? fm.removeItem(at: base) }
+        let workspace = browser.workspace
+        func active() -> ExplorerTab? { workspace.activeTab }
+        func shows(_ tab: ExplorerTab?, _ url: URL) -> Bool { tab?.session.history.current.url.explorerIdentity == url.explorerIdentity }
+        func settle() async throws {
+            try await waitForCondition("external tab listed") { active().map { !$0.session.isLoading } ?? false }
+            try await waitForListing(browser)
+        }
+        let start = workspace.tabs.count
+        receiveExternal([a])
+        try await settle()
+        guard workspace.tabs.count == start + 1, shows(active(), a),
+              active()?.session.history.current.selectedPaths.isEmpty == true else { throw SmokeFailure.failed("Folder from outside did not open in a new tab") }
+        receiveExternal([a])
+        try await settle()
+        guard workspace.tabs.count == start + 1, shows(active(), a) else { throw SmokeFailure.failed("An open folder was opened again") }
+        receiveExternal([b, a.appendingPathComponent("x.txt"), a.appendingPathComponent("y.txt")])
+        try await settle()
+        let selected = Set([a.appendingPathComponent("x.txt"), a.appendingPathComponent("y.txt")].map(\.explorerIdentity))
+        guard workspace.tabs.count == start + 2, shows(active(), a), workspace.tabs.contains(where: { shows($0, b) }),
+              active()?.session.history.current.selectedPaths == selected else { throw SmokeFailure.failed("Files from outside were not selected in their folder's tab") }
+        receiveExternal([a.appendingPathComponent(".secret")])
+        try await settle()
+        guard workspace.tabs.count == start + 3, shows(active(), a), active()?.session.showHidden == true,
+              active()?.session.history.current.selectedPaths == [a.appendingPathComponent(".secret").explorerIdentity],
+              active()?.session.entries.contains(where: { $0.name == ".secret" }) == true else { throw SmokeFailure.failed("A hidden file from outside did not show in its own tab") }
+        let before = workspace.tabs.map(\.id)
+        receiveExternal([base.appendingPathComponent("Gone"), URL(string: "https://example.com")!])
+        try await Task.sleep(for: .milliseconds(200))
+        guard workspace.tabs.map(\.id) == before else { throw SmokeFailure.failed("Missing items changed the tabs") }
+        browser.window?.miniaturize(nil)
+        try await waitForCondition("window minimized") { browser.window?.isMiniaturized == true }
+        receiveExternal([b])
+        try await waitForCondition("window restored") { browser.window?.isMiniaturized == false && shows(active(), b) }
+        guard workspace.tabs.count == start + 3 else { throw SmokeFailure.failed("Reopening B added a tab") }
+        // A folder open in another window is shown there, not opened again in the window in front.
+        newWindow(nil)
+        try await waitForCondition("second window in front") { self.windows.count == 2 && self.controller !== browser }
+        let second = windows[1]
+        try await waitForListing(second)
+        let secondTabs = second.workspace.tabs.count
+        receiveExternal([a])
+        // The window in front of the app's own (key only when the app may be active: another app in
+        // front keeps it from activating).
+        try await waitForCondition("first window brought back") {
+            self.controller === browser && NSApp.orderedWindows.first(where: { w in self.windows.contains { $0.window === w } }) === browser.window && shows(active(), a)
+        }
+        guard second.workspace.tabs.count == secondTabs, workspace.tabs.count == start + 3 else {
+            throw SmokeFailure.failed("A folder open in another window was opened again")
+        }
+        second.window?.performClose(nil)
+        try await waitForCondition("second window closed") { self.windows.count == 1 }
+        // Options: the file viewer checkbox follows the setting (in memory in a smoke run) and asks first.
+        showOptions(nil)
+        guard let options = optionsSettings, options.fileViewer.state == .off, !ExplorerStyle.fileViewer.isEnabled else {
+            throw SmokeFailure.failed("File viewer option did not start off")
+        }
+        options.confirmFileViewer = { _, done in done(false) }
+        options.fileViewer.performClick(nil)
+        guard options.fileViewer.state == .off, !ExplorerStyle.fileViewer.isEnabled else { throw SmokeFailure.failed("Cancelled file viewer option changed the setting") }
+        options.confirmFileViewer = { _, done in done(true) }
+        options.fileViewer.performClick(nil)
+        guard options.fileViewer.state == .on, ExplorerStyle.fileViewer.isEnabled else { throw SmokeFailure.failed("File viewer option did not turn on") }
+        options.fileViewer.performClick(nil)
+        guard options.fileViewer.state == .off, !ExplorerStyle.fileViewer.isEnabled else { throw SmokeFailure.failed("File viewer option did not turn off") }
+        options.window?.close()
+    }
+
     /// Several browser windows, as in Windows: each with its own tabs; closing one leaves the app open.
     private func testMultipleWindows(root: URL, first: ExplorerWindowController) async throws {
         guard windows.count == 1, let dock = applicationDockMenu(NSApp), dock.items.count == 1,
@@ -5167,7 +7236,7 @@ private final class SmokeDraggingInfo: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingDestinationWindow: NSWindow?
     let draggingSourceOperationMask: NSDragOperation = [.copy, .move]
-    let draggingLocation = NSPoint.zero
+    var draggingLocation = NSPoint.zero
     let draggedImageLocation = NSPoint.zero
     // Older SDKs declare this deprecated protocol requirement nonisolated.
     nonisolated var draggedImage: NSImage? { nil }
@@ -5308,7 +7377,10 @@ struct MyExplorerApp {
             if restored > 0 { NSLog("My Explorer restored %d preferences from the App Store version", restored) }
         }
         #endif
-        let app = NSApplication.shared
+        // The subclass sees every key first, for the macros (MacroCommands).
+        // Arguments such as --directory <path> are options, not documents to open.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+        let app = ExplorerApplication.shared
         let delegate = AppDelegate()
         app.setActivationPolicy(.regular)
         app.delegate = delegate

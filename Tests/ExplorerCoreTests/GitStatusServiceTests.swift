@@ -168,6 +168,28 @@ final class GitStatusServiceTests: XCTestCase, @unchecked Sendable {
         let repo = try repository()
         guard case .unavailable = await service.inspect(directory: repo) else { return XCTFail("Missing executable was not reported") }
     }
+    /// A readable subfolder of a repository whose root or Git files may not be read (in the App
+    /// Sandbox, a granted subfolder of an ungranted repository) names the folder to grant.
+    func testUnreadableRepositoryNamesTheFolderToGrant() async throws {
+        let repo = try repository(), sub = repo.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let service = GitStatusService(cacheTTL: 0)
+        func expectNoAccess(_ line: UInt = #line) async {
+            guard case .noAccess(let folder) = await service.inspect(directory: sub) else { return XCTFail("No access was not reported", line: line) }
+            XCTAssertEqual(folder.resolvingSymlinksInPath().path, repo.resolvingSymlinksInPath().path, line: line)
+        }
+        let head = repo.appendingPathComponent(".git/HEAD")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: head.path)
+        await expectNoAccess()
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: head.path)
+        // Listing refused, passing through allowed: the subfolder stays reachable, as in the sandbox.
+        try FileManager.default.setAttributes([.posixPermissions: 0o311], ofItemAtPath: repo.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.path) }
+        await expectNoAccess()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.path)
+        _ = try snapshot(await service.inspect(directory: sub))
+    }
+
     func testCleanModifiedUntrackedAndForceRefresh() async throws {
         let repo = try repository(), service = GitStatusService(cacheTTL: 60)
         let initial = try snapshot(await service.inspect(directory: repo))

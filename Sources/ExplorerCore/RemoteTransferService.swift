@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: Apache-2.0
+import Foundation
+
+/// Why a transfer with a remote file system (SFTP) stopped, and what it had done by then.
+public struct RemoteTransferFailure: Error, Sendable {
+    public enum Reason: Sendable, Equatable {
+        case cancelled, conflict, limitExceeded, unsupported
+        /// Everything else was done; these links were left out (never followed into folders).
+        case skippedLinks
+        case failed
+    }
+    public let reason: Reason
+    /// The underlying error (the server's), for the message.
+    public let underlying: (any Error)?
+    /// The items published at the top level before it stopped.
+    public let completed: [URL]
+    /// Names of the links left out, relative to what was copied.
+    public let skipped: [String]
+    public let completedItems: Int
+    public init(_ reason: Reason, underlying: (any Error)? = nil, completed: [URL] = [], skipped: [String] = [], completedItems: Int = 0) {
+        self.reason = reason; self.underlying = underlying; self.completed = completed; self.skipped = skipped
+        self.completedItems = completedItems
+    }
+}
+
+/// Copies between this Mac and a remote file system, moves within one connection, makes folders,
+/// renames and deletes, through the connection's session. Folders are made before their files and
+/// merged when they exist; conflicts are asked of `resolveConflict` as for the clouds. Links are
+/// never followed into folders: a local link is left out, a remote link to a file is copied as the
+/// file, a remote link to a folder is left out. Dates of files and folders are kept.
+public struct RemoteTransferService: Sendable {
+    public typealias SessionFactory = @Sendable (UUID) async throws -> RemoteSessions.Session
+    private let session: SessionFactory
+    static let itemLimit = 100_000, depthLimit = 64
+
+    public init(session: @escaping SessionFactory) { self.session = session }
+
+    // MARK: Plan
+
+    struct Node: Sendable {
+        var name: String
+        var isDirectory: Bool
+        var isLink = false
+        var size: Int64 = 0
+        var modified: Date?
+        var local: URL?
+        var remotePath: String?
+        var children: [Node] = []
+        var items: Int { 1 + children.reduce(0) { $0 + $1.items } }
+        var bytes: Int64 { (isDirectory ? 0 : size) + children.reduce(0) { $0 + $1.bytes } }
+    }
+
+    final class Context: @unchecked Sendable {
+        let resolver: @Sendable (StorageConflict) async -> StorageConflictChoice
+        let progress: (@Sendable (StorageTransferProgress) -> Void)?
+        let totalItems: Int, totalBytes: Int64
+        private let lock = NSLock()
+        private var items = 0, bytes: Int64 = 0, skipped: [String] = []
+        init(resolver: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
+             progress: (@Sendable (StorageTransferProgress) -> Void)?, totalItems: Int, totalBytes: Int64) {
+            self.resolver = resolver; self.progress = progress; self.totalItems = totalItems; self.totalBytes = totalBytes
+        }
+        var completedItems: Int { lock.withLock { items } }
+        var skippedNames: [String] { lock.withLock { skipped } }
+        func skip(_ name: String) { lock.withLock { skipped.append(name) } }
+        func report(source: URL?, destination: URL?, extraBytes: Int64 = 0, finishedItem: Bool, fileBytes: Int64 = 0) {
+            let snapshot: (Int, Int64) = lock.withLock {
+                if finishedItem { items += 1; bytes += fileBytes }
+                return (items, bytes + extraBytes)
+            }
+            progress?(StorageTransferProgress(completedItems: snapshot.0, totalItems: totalItems, currentSource: source,
+                                              currentDestination: destination, bytesCompleted: snapshot.1, totalBytes: totalBytes))
+        }
+    }
+
+    static func checkedName(_ name: String) throws -> String {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            throw RemoteTransferFailure(.unsupported)
+        }
+        return name
+    }
+
+    static func localNode(_ url: URL, depth: Int, count: inout Int) throws -> Node {
+        try Task.checkCancellation()
+        count += 1
+        guard count <= itemLimit, depth <= depthLimit else { throw RemoteTransferFailure(.limitExceeded) }
+        var info = Darwin.stat()
+        guard lstat(url.path, &info) == 0 else { throw RemoteTransferFailure(.failed, underlying: CocoaError(.fileReadNoSuchFile)) }
+        let name = try checkedName(url.lastPathComponent)
+        let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR:
+            let names = try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
+            var node = Node(name: name, isDirectory: true, modified: modified, local: url)
+            node.children = try names.map { try localNode(url.appendingPathComponent($0), depth: depth + 1, count: &count) }
+            return node
+        case S_IFREG:
+            return Node(name: name, isDirectory: false, size: Int64(info.st_size), modified: modified, local: url)
+        default:
+            // A link (or a device, a socket): left out, never followed.
+            return Node(name: name, isDirectory: false, isLink: true, local: url)
+        }
+    }
+
+    static func remoteNode(_ item: RemoteItem, path: String, fileSystem: any RemoteFileSystem, depth: Int, count: inout Int) async throws -> Node {
+        try Task.checkCancellation()
+        count += 1
+        guard count <= itemLimit, depth <= depthLimit else { throw RemoteTransferFailure(.limitExceeded) }
+        let name = try checkedName(item.name)
+        // A link to a folder is not followed (it could lead back up); a link to a file is the file.
+        if item.isSymbolicLink && item.isDirectory { return Node(name: name, isDirectory: true, isLink: true, remotePath: path) }
+        var node = Node(name: name, isDirectory: item.isDirectory, size: item.size ?? 0, modified: item.modified, remotePath: path)
+        if item.isDirectory {
+            for child in try await fileSystem.list(path).sorted(by: { $0.name < $1.name }) {
+                node.children.append(try await remoteNode(child, path: try RemotePath.join(path, child.name),
+                                                          fileSystem: fileSystem, depth: depth + 1, count: &count))
+            }
+        }
+        return node
+    }
+
+    static func alternative(_ name: String, index: Int, directory: Bool) -> String {
+        if !directory, let dot = name.lastIndex(of: "."), dot != name.startIndex {
+            return String(name[..<dot]) + " (\(index))" + String(name[dot...])
+        }
+        return name + " (\(index))"
+    }
+
+    /// The remote session and the server path of a location.
+    private func place(_ url: URL) async throws -> (id: UUID, session: RemoteSessions.Session, path: String, key: String) {
+        guard let location = RemoteLocation.parse(url) else { throw RemoteTransferFailure(.unsupported) }
+        let session = try await session(location.connectionID)
+        return (location.connectionID, session, try SFTPPaths.absolute(key: location.key, root: session.root), location.key)
+    }
+
+    private static func url(_ id: UUID, path: String, root: String, isDirectory: Bool) -> URL? {
+        SFTPPaths.key(absolute: path, root: root, isDirectory: isDirectory).map { RemoteLocation.url(connectionID: id, key: $0) }
+    }
+
+    private static func wrap(_ error: Error, context: Context?, completed: [URL]) -> RemoteTransferFailure {
+        if let failure = error as? RemoteTransferFailure {
+            return RemoteTransferFailure(failure.reason, underlying: failure.underlying, completed: completed,
+                                         skipped: context?.skippedNames ?? [], completedItems: context?.completedItems ?? 0)
+        }
+        let cancelled = error is CancellationError || Task.isCancelled || String(describing: error) == "cancelled"
+        return RemoteTransferFailure(cancelled ? .cancelled : .failed, underlying: error, completed: completed,
+                                     skipped: context?.skippedNames ?? [], completedItems: context?.completedItems ?? 0)
+    }
+
+    // MARK: Copy
+
+    /// From this Mac to a remote folder, or from a remote file system to a folder of this Mac.
+    public func copy(_ sources: [URL], to destination: URL,
+                     resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
+                     progress: (@Sendable (StorageTransferProgress) -> Void)? = nil) async throws -> [URL] {
+        var completed: [URL] = []
+        var context: Context?
+        do {
+            if !destination.isFileURL, sources.allSatisfy(\.isFileURL) {
+                let target = try await place(destination)
+                var count = 0
+                let nodes = try sources.map { try Self.localNode($0, depth: 0, count: &count) }
+                let run = Context(resolver: resolveConflict, progress: progress, totalItems: nodes.reduce(0) { $0 + $1.items },
+                                  totalBytes: nodes.reduce(0) { $0 + $1.bytes })
+                context = run
+                let locate: @Sendable (String, Bool) -> URL = { path, directory in
+                    Self.url(target.id, path: path, root: target.session.root, isDirectory: directory) ?? URL(fileURLWithPath: path)
+                }
+                for node in nodes {
+                    if let path = try await upload(node, into: target.path, fileSystem: target.session.fileSystem, context: run, relative: "", locate: locate),
+                       let url = Self.url(target.id, path: path, root: target.session.root, isDirectory: node.isDirectory) {
+                        completed.append(url)
+                    }
+                }
+            } else if destination.isFileURL, !sources.isEmpty, sources.allSatisfy({ !$0.isFileURL }) {
+                var nodes: [(Node, any RemoteFileSystem)] = []
+                var count = 0
+                for source in sources {
+                    let origin = try await place(source)
+                    let fs = origin.session.fileSystem
+                    guard let item = try await fs.itemIfPresent(at: origin.path) else {
+                        throw RemoteTransferFailure(.failed, underlying: CocoaError(.fileReadNoSuchFile))
+                    }
+                    // A link to a file at the top is the file it points to.
+                    let followed = item.isSymbolicLink && !item.isDirectory ? try await fs.item(at: origin.path) : item
+                    nodes.append((try await Self.remoteNode(followed, path: origin.path, fileSystem: fs, depth: 0, count: &count), fs))
+                }
+                let run = Context(resolver: resolveConflict, progress: progress, totalItems: nodes.reduce(0) { $0 + $1.0.items },
+                                  totalBytes: nodes.reduce(0) { $0 + $1.0.bytes })
+                context = run
+                for (node, fs) in nodes {
+                    if let url = try await download(node, into: destination, fileSystem: fs, context: run, relative: "") { completed.append(url) }
+                }
+            } else {
+                throw RemoteTransferFailure(.unsupported)
+            }
+        } catch {
+            throw Self.wrap(error, context: context, completed: completed)
+        }
+        if let context, !context.skippedNames.isEmpty {
+            throw RemoteTransferFailure(.skippedLinks, completed: completed, skipped: context.skippedNames, completedItems: context.completedItems)
+        }
+        return completed
+    }
+
+    private func upload(_ node: Node, into folder: String, fileSystem fs: any RemoteFileSystem, context: Context, relative: String,
+                        locate: @escaping @Sendable (String, Bool) -> URL) async throws -> String? {
+        try Task.checkCancellation()
+        let shown = relative.isEmpty ? node.name : relative + "/" + node.name
+        if node.isLink { context.skip(shown); return nil }
+        guard let local = node.local else { throw RemoteTransferFailure(.unsupported) }
+        var target = try RemotePath.join(folder, node.name)
+        var existing = try await fs.itemIfPresent(at: target)
+        if let present = existing {
+            switch await context.resolver(StorageConflict(source: local, destination: locate(target, present.isDirectory), isDirectory: node.isDirectory)) {
+            case .cancel: throw RemoteTransferFailure(.cancelled)
+            case .skip: return nil
+            case .replace:
+                // A folder over a folder is merged; anything else is replaced whole.
+                if present.isDirectory != node.isDirectory || present.isSymbolicLink {
+                    try await fs.delete(target, recursive: true)
+                    existing = nil
+                }
+            case .keepBoth:
+                var found = false
+                for index in 2...10_000 {
+                    try Task.checkCancellation()
+                    target = try RemotePath.join(folder, Self.alternative(node.name, index: index, directory: node.isDirectory))
+                    if try await fs.itemIfPresent(at: target) == nil { found = true; break }
+                }
+                guard found else { throw RemoteTransferFailure(.limitExceeded) }
+                existing = nil
+            }
+        }
+        if node.isDirectory {
+            if existing == nil { try await fs.makeFolder(target) }
+            context.report(source: local, destination: nil, finishedItem: true)
+            for child in node.children {
+                _ = try await upload(child, into: target, fileSystem: fs, context: context, relative: shown, locate: locate)
+            }
+        } else {
+            let finished = context
+            try await fs.upload(local, to: target, replacing: existing != nil) { done, _ in
+                finished.report(source: local, destination: nil, extraBytes: done, finishedItem: false)
+            }
+            context.report(source: local, destination: nil, finishedItem: true, fileBytes: node.size)
+        }
+        if let modified = node.modified { try? await fs.setModified(target, modified) }
+        return target
+    }
+
+    private func download(_ node: Node, into folder: URL, fileSystem fs: any RemoteFileSystem, context: Context, relative: String) async throws -> URL? {
+        try Task.checkCancellation()
+        let shown = relative.isEmpty ? node.name : relative + "/" + node.name
+        if node.isLink { context.skip(shown); return nil }
+        guard let path = node.remotePath else { throw RemoteTransferFailure(.unsupported) }
+        let manager = FileManager.default
+        var destination = folder.appendingPathComponent(node.name, isDirectory: node.isDirectory)
+        var info = Darwin.stat()
+        var existing = lstat(destination.path, &info) == 0
+        var replacing = false
+        if existing {
+            let existingIsDirectory = info.st_mode & S_IFMT == S_IFDIR
+            switch await context.resolver(StorageConflict(source: URL(string: "sftp:" + path) ?? destination, destination: destination, isDirectory: node.isDirectory)) {
+            case .cancel: throw RemoteTransferFailure(.cancelled)
+            case .skip: return nil
+            case .replace:
+                if existingIsDirectory != node.isDirectory {
+                    // Of another kind: the old one goes to the Trash, never deleted for good.
+                    try manager.trashItem(at: destination, resultingItemURL: nil)
+                    existing = false
+                } else { replacing = !node.isDirectory }
+            case .keepBoth:
+                var found = false
+                for index in 2...10_000 {
+                    destination = folder.appendingPathComponent(Self.alternative(node.name, index: index, directory: node.isDirectory), isDirectory: node.isDirectory)
+                    if lstat(destination.path, &info) != 0 { found = true; break }
+                }
+                guard found else { throw RemoteTransferFailure(.limitExceeded) }
+                existing = false
+            }
+        }
+        if node.isDirectory {
+            if !existing { try manager.createDirectory(at: destination, withIntermediateDirectories: false) }
+            context.report(source: nil, destination: destination, finishedItem: true)
+            for child in node.children {
+                _ = try await download(child, into: destination, fileSystem: fs, context: context, relative: shown)
+            }
+        } else {
+            // Downloaded beside it under a hidden name, then put in place whole.
+            let staging = folder.appendingPathComponent(".my-explorer-transfer-\(UUID().uuidString)", isDirectory: true)
+            try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? manager.removeItem(at: staging) }
+            let payload = staging.appendingPathComponent("payload")
+            let finished = context, shownDestination = destination
+            try await fs.download(path, to: payload) { done, _ in
+                finished.report(source: nil, destination: shownDestination, extraBytes: done, finishedItem: false)
+            }
+            try Task.checkCancellation()
+            if let modified = node.modified { try? manager.setAttributes([.modificationDate: modified], ofItemAtPath: payload.path) }
+            let published = renamex_np(payload.path, destination.path, replacing ? 0 : UInt32(RENAME_EXCL))
+            guard published == 0 else {
+                throw RemoteTransferFailure(errno == EEXIST ? .conflict : .failed, underlying: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+            }
+            context.report(source: nil, destination: destination, finishedItem: true, fileBytes: node.size)
+        }
+        if node.isDirectory, let modified = node.modified { try? manager.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path) }
+        return destination
+    }
+
+    // MARK: On the server
+
+    /// Moves within one connection: a rename on the server, nothing copied.
+    public func move(_ sources: [URL], to destination: URL,
+                     resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice) async throws -> [URL] {
+        var completed: [URL] = []
+        do {
+            let target = try await place(destination)
+            for source in sources {
+                try Task.checkCancellation()
+                let origin = try await place(source)
+                guard origin.id == target.id else { throw RemoteTransferFailure(.unsupported) }
+                let fs = target.session.fileSystem
+                guard let item = try await fs.itemIfPresent(at: origin.path) else { throw RemoteTransferFailure(.failed, underlying: CocoaError(.fileNoSuchFile)) }
+                let name = RemotePath.name(origin.path)
+                // Into itself, or where it already is: refused or nothing to do.
+                guard target.path != origin.path, !(target.path + "/").hasPrefix(origin.path + "/") else { throw RemoteTransferFailure(.unsupported) }
+                if RemotePath.parent(origin.path) == target.path { continue }
+                var path = try RemotePath.join(target.path, name)
+                var replacing = false
+                if try await fs.itemIfPresent(at: path) != nil {
+                    let shownTarget = Self.url(target.id, path: path, root: target.session.root, isDirectory: item.isDirectory) ?? source
+                    switch await resolveConflict(StorageConflict(source: source, destination: shownTarget, isDirectory: item.isDirectory)) {
+                    case .cancel: throw RemoteTransferFailure(.cancelled)
+                    case .skip: continue
+                    case .replace: replacing = true
+                    case .keepBoth:
+                        var found = false
+                        for index in 2...10_000 {
+                            path = try RemotePath.join(target.path, Self.alternative(name, index: index, directory: item.isDirectory))
+                            if try await fs.itemIfPresent(at: path) == nil { found = true; break }
+                        }
+                        guard found else { throw RemoteTransferFailure(.limitExceeded) }
+                    }
+                }
+                try await fs.rename(origin.path, to: path, replacing: replacing)
+                if let url = Self.url(target.id, path: path, root: target.session.root, isDirectory: item.isDirectory) { completed.append(url) }
+            }
+        } catch {
+            throw Self.wrap(error, context: nil, completed: completed)
+        }
+        return completed
+    }
+
+    /// A new folder with the first free name ("New Folder", "New Folder (2)"…).
+    public func makeFolder(in folder: URL, named base: String) async throws -> URL {
+        let target = try await place(folder)
+        let fs = target.session.fileSystem
+        for index in 1...10_000 {
+            let name = index == 1 ? base : Self.alternative(base, index: index, directory: true)
+            let path = try RemotePath.join(target.path, name)
+            guard try await fs.itemIfPresent(at: path) == nil else { continue }
+            try await fs.makeFolder(path)
+            guard let url = Self.url(target.id, path: path, root: target.session.root, isDirectory: true) else { throw RemoteTransferFailure(.unsupported) }
+            return url
+        }
+        throw RemoteTransferFailure(.limitExceeded)
+    }
+
+    /// Renames in place; a name in use is a conflict, never replaced.
+    public func rename(_ url: URL, to name: String) async throws -> URL {
+        let origin = try await place(url)
+        let fs = origin.session.fileSystem
+        let path = try RemotePath.join(RemotePath.parent(origin.path), try Self.checkedName(name))
+        guard path != origin.path else { return url }
+        guard let item = try await fs.itemIfPresent(at: origin.path) else { throw RemoteTransferFailure(.failed, underlying: CocoaError(.fileNoSuchFile)) }
+        guard try await fs.itemIfPresent(at: path) == nil else { throw RemoteTransferFailure(.conflict) }
+        try await fs.rename(origin.path, to: path, replacing: false)
+        guard let renamed = Self.url(origin.id, path: path, root: origin.session.root, isDirectory: item.isDirectory) else { throw RemoteTransferFailure(.unsupported) }
+        return renamed
+    }
+
+    /// Deletes for good (there is no Trash on a server): what is inside first, then the folder.
+    /// `progress` gets the items deleted and the total; a stop keeps what was not reached.
+    public func delete(_ urls: [URL], progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Int {
+        var plan: [(any RemoteFileSystem, Node)] = []
+        var done = 0
+        do {
+            var count = 0
+            for url in urls {
+                let origin = try await place(url)
+                let fs = origin.session.fileSystem
+                guard let item = try await fs.itemIfPresent(at: origin.path) else { continue }
+                // A link is deleted itself, never what it points to.
+                let node = item.isSymbolicLink ? Node(name: item.name, isDirectory: false, isLink: true, remotePath: origin.path)
+                    : try await Self.remoteNode(item, path: origin.path, fileSystem: fs, depth: 0, count: &count)
+                plan.append((fs, node))
+            }
+            let total = plan.reduce(0) { $0 + $1.1.items }
+            func remove(_ node: Node, _ fs: any RemoteFileSystem) async throws {
+                try Task.checkCancellation()
+                for child in node.children { try await remove(child, fs) }
+                guard let path = node.remotePath else { return }
+                try await fs.delete(path, recursive: false)
+                done += 1
+                progress?(done, total)
+            }
+            for (fs, node) in plan { try await remove(node, fs) }
+            return done
+        } catch {
+            let wrapped = Self.wrap(error, context: nil, completed: [])
+            throw RemoteTransferFailure(wrapped.reason, underlying: wrapped.underlying, completedItems: done)
+        }
+    }
+}

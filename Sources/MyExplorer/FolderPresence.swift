@@ -19,6 +19,8 @@ final class FolderPresence {
     #endif
 
     func exists(_ url: URL) -> Bool {
+        // A cloud folder is there while its connection is: nothing on disk to check.
+        if let location = RemoteLocation.parse(url) { return CloudAccounts.shared.connections.contains { $0.id == location.connectionID } }
         let path = url.path
         check(path)
         return known[path] ?? true

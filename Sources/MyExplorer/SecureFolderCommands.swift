@@ -66,6 +66,14 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
     private var generation = 0
     private var locking = 0
     private weak var promptWindow: NSWindow?
+    /// "I forgot the master password" was pressed in a prompt: the flow starts once that operation ends.
+    private var forgotRequested = false
+    /// Smoke test only: answers every question (its title, the fields asked, the buttons) with the
+    /// button pressed (0, 1, 2…) and the values typed, instead of showing it.
+    var answerForSmoke: ((_ title: String, _ fields: [String], _ buttons: [String]) -> (button: Int, values: [String]))?
+    /// Smoke test only: the folders a search would find, instead of Spotlight.
+    var searchForSmoke: [URL]?
+    var messagesForSmoke: [String] = []
 
     init(service: SecureFolderService = .shared) {
         self.service = service
@@ -89,6 +97,7 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
                               ("vault.lock", #selector(lockOpened))] {
             menu.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: "").target = self
         }
+        menu.addItem(withTitle: L10n.text("vault.rebind.menu"), action: #selector(rebindFolders(_:)), keyEquivalent: "").target = self
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -118,14 +127,23 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         guard operation == nil, locking == 0 else { NSSound.beep(); return }
         let expected = generation
         operation = Task {
-            defer { operation = nil }
             do { try await work(expected) }
             catch { if expected == generation { report(error) } }
+            operation = nil
+            if forgotRequested, expected == generation {
+                forgotRequested = false
+                forgotMaster()
+            }
         }
     }
 
     func protect(_ url: URL) {
         run { [self] expected in
+            // Where the folder is decides first: no password is asked for one that cannot be
+            // protected. Off the main thread: on a network volume the check may have to wait.
+            if let problem = await Task.detached(priority: .userInitiated, operation: { SecureFolderService.locationProblem(url) }).value {
+                throw problem
+            }
             var newMaster: String?
             if !(await service.hasMasterPassword) {
                 guard let password = try await setMasterPassword(expected: expected, detail: url.path) else { return }
@@ -186,10 +204,12 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
             if active {
                 let choice = NSAlert()
                 choice.messageText = L10n.text("vault.master")
-                for key in ["vault.change", "vault.disable", "dialog.cancel"] {
+                for key in ["vault.change", "vault.disable", "dialog.cancel", "vault.forgot"] {
                     choice.addButton(withTitle: L10n.text(key))
                 }
-                let response = runModal(choice)
+                let response = answerForSmoke.map { NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+                    + $0("vault.master", [], ["vault.change", "vault.disable", "dialog.cancel", "vault.forgot"]).button) } ?? runModal(choice)
+                if response.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 { forgotRequested = true; return }
                 if response == .alertSecondButtonReturn {
                     guard let password = prompt("vault.disable", ["vault.current"])?.first else { return }
                     try await service.configureMasterPassword(current: password, new: nil)
@@ -212,6 +232,14 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
     }
 
     private func prompt(_ title: String, _ keys: [String], detail: String = "") -> [String]? {
+        // Where the master password is asked, there is a way out for one forgotten.
+        let offersForgot = keys.contains { ["vault.master", "vault.current", "vault.either"].contains($0) }
+        if let answer = answerForSmoke {
+            let buttons = ["dialog.confirm", "dialog.cancel"] + (offersForgot ? ["vault.forgot"] : [])
+            let (button, values) = answer(title, keys, buttons)
+            if button == 2, offersForgot { forgotRequested = true; return nil }
+            return button == 0 ? values : nil
+        }
         let alert = NSAlert()
         alert.messageText = L10n.text(title)
         alert.informativeText = detail
@@ -255,12 +283,121 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
             submit.action = #selector(PasswordConfirmation.submit(_:))
         }
         alert.addButton(withTitle: L10n.text("dialog.cancel"))
+        if offersForgot { alert.addButton(withTitle: L10n.text("vault.forgot")) }
         alert.window.initialFirstResponder = fields.first
-        guard withExtendedLifetime(validation, { runModal(alert) }) == .alertFirstButtonReturn else { return nil }
+        let response = withExtendedLifetime(validation, { runModal(alert) })
+        if response == .alertThirdButtonReturn, offersForgot { forgotRequested = true; return nil }
+        guard response == .alertFirstButtonReturn else { return nil }
         return fields.map(\.stringValue)
     }
 
+    /// A question with buttons only; the index of the button pressed.
+    private func choose(_ title: String, detail: String, buttons: [String], style: NSAlert.Style = .informational) -> Int {
+        if let answer = answerForSmoke { return answer(title, [], buttons).button }
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = L10n.text(title)
+        alert.informativeText = detail
+        for key in buttons { alert.addButton(withTitle: L10n.text(key)) }
+        return runModal(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+
+    // MARK: A forgotten master password
+
+    /// The protected folders of this Mac: the ones the app noted, and those Spotlight finds
+    /// (folders protected before the app noted them). Spotlight may miss folders out of its index.
+    private func searchFolders() async -> [URL] {
+        if let found = searchForSmoke { return found }
+        return await Task.detached(priority: .userInitiated) { () -> [URL] in
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
+            process.arguments = ["kMDItemFSName == '*.myexplorervault'c"]
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return [] }
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: output, as: UTF8.self).split(separator: "\n").map { URL(fileURLWithPath: String($0), isDirectory: true) }
+                .filter { SecureFolderService.isVault($0) }
+        }.value
+    }
+
+    /// Nobody can recover a master password, the app included: a new one is made. The folders keep
+    /// opening with their own passwords; each is then bound to the new master with its password.
+    func forgotMaster() {
+        run { [self] expected in
+            let folders = await service.knownFolders(adding: await searchFolders()).filter { $0.binding != .missing }
+            guard expected == generation else { return }
+            var detail = L10n.text("vault.forgot.detail")
+            if folders.isEmpty {
+                detail = L10n.text("vault.forgot.none")
+            } else {
+                detail += "\n\n" + L10n.text("vault.forgot.found") + "\n" + folders.map { "• " + $0.url.deletingPathExtension().lastPathComponent }.joined(separator: "\n")
+            }
+            guard choose("vault.forgot.title", detail: detail, buttons: ["vault.forgot.create", "dialog.cancel"], style: .warning) == 0,
+                  let values = prompt("vault.forgot.create", ["vault.new", "vault.confirm"]), expected == generation else { return }
+            let master = values[0]
+            try await service.resetMasterPassword(new: master)
+            onChange?()
+            try await rebindLoop(master: master, expected: expected)
+        }
+    }
+
+    /// Continues binding the folders to the master password, later (File menu).
+    @objc func rebindFolders(_ sender: Any?) {
+        run { [self] expected in
+            guard await service.hasMasterPassword else { message("vault.rebind.no_master"); return }
+            guard let master = prompt("vault.rebind.title", ["vault.master"])?.first, expected == generation else { return }
+            guard !(await service.knownFolders().isEmpty) else { message("vault.rebind.done"); return }
+            try await rebindLoop(master: master, expected: expected)
+        }
+    }
+
+    private func rebindLoop(master: String, expected: Int) async throws {
+        var offeredPrevious = false
+        var skipped = Set<UUID>()
+        while expected == generation {
+            let pending = await service.knownFolders().filter { $0.binding != .current && !skipped.contains($0.id) }
+            // The old master, once: every folder it opens in one step.
+            if !offeredPrevious, await service.hasPreviousMaster, pending.contains(where: { $0.binding == .previousMaster }) {
+                offeredPrevious = true
+                let names = pending.filter { $0.binding == .previousMaster }.map { "• " + $0.url.deletingPathExtension().lastPathComponent }
+                let answer = choose("vault.rebind.title", detail: L10n.text("vault.rebind.previous_detail") + "\n" + names.joined(separator: "\n"),
+                                    buttons: ["vault.rebind.previous", "vault.rebind.one_by_one"])
+                if answer == 0, let old = prompt("vault.rebind.previous", ["vault.previous_master"])?.first {
+                    do {
+                        let count = try await service.rebindAll(previousMasterPassword: old, masterPassword: master)
+                        message("vault.rebind.title", detail: L10n.format("vault.rebind.rebound_all", L10n.current.number(count)))
+                    } catch { report(error) }
+                    continue
+                }
+            }
+            guard let folder = pending.first else {
+                message("vault.rebind.done")
+                return
+            }
+            let name = folder.url.deletingPathExtension().lastPathComponent
+            if folder.binding == .missing {
+                if choose("vault.rebind.title", detail: L10n.format("vault.rebind.missing", name), buttons: ["vault.rebind.forget", "vault.rebind.skip"]) == 0 {
+                    try await service.forgetFolder(folder.id)
+                } else { skipped.insert(folder.id) }
+                continue
+            }
+            // Found by a search, it may already open with the master.
+            if folder.binding == .unknown, await service.opensWithMaster(folder.url, masterPassword: master) { continue }
+            let answer = choose("vault.rebind.title", detail: L10n.format("vault.rebind.folder", name) + "\n\n" + L10n.text("vault.rebind.loss"),
+                                buttons: ["vault.rebind.type", "vault.rebind.skip", "vault.rebind.stop"])
+            if answer == 2 { return }
+            guard answer == 0, let password = prompt("vault.rebind.type", ["vault.folder_password"], detail: name)?.first else {
+                skipped.insert(folder.id); continue
+            }
+            do { try await service.rebind(folder.url, folderPassword: password, masterPassword: master) }
+            catch { report(error) }
+        }
+    }
+
     private func message(_ key: String, detail: String = "") {
+        if let answer = answerForSmoke { _ = answer(key, [], []); messagesForSmoke.append(detail); return }
         let alert = NSAlert()
         alert.messageText = L10n.text(key)
         alert.informativeText = detail
@@ -281,6 +418,7 @@ final class SecureFolderCommands: NSObject, NSMenuItemValidation {
         case let error as SecureFolderDiskError:
             switch error {
             case .unsupportedLocation: detail = L10n.text("vault.location")
+            case .synchronizedLocation: detail = L10n.text("vault.synchronized")
             case .unsupportedItem: detail = L10n.text("vault.item")
             case .sourceChanged: detail = L10n.text("vault.changed")
             case .verificationFailed: detail = L10n.text("vault.verification")

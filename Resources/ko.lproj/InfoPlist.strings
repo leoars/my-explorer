@@ -1,1 +1,2 @@
 "NSCameraUsageDescription" = "My Explorer는 이미지 캡처를 사용하여 연결된 기기의 사진을 표시하고 선택한 사진을 가져옵니다.";
+"NSLocalNetworkUsageDescription" = "사이드바에서 네트워크 그룹을 열면 My Explorer가 로컬 네트워크의 파일 서버(SMB, NFS, WebDAV, FTP)를 찾습니다.";

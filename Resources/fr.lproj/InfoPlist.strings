@@ -1,1 +1,2 @@
 "NSCameraUsageDescription" = "My Explorer utilise Transfert d’images pour afficher les photos de votre appareil connecté et importer celles que vous sélectionnez.";
+"NSLocalNetworkUsageDescription" = "My Explorer recherche des serveurs de fichiers sur votre réseau local (SMB, NFS, WebDAV, FTP) lorsque vous ouvrez le groupe Réseau dans la barre latérale.";

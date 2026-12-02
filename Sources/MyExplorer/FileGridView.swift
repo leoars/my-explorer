@@ -51,8 +51,10 @@ final class FileGridLayout: NSCollectionViewLayout {
     override func prepare() {
         guard let view = collectionView else { return }
         let count = view.numberOfSections > 0 ? view.numberOfItems(inSection: 0) : 0
+        let sections = (view as? FileGridView)?.sections ?? []
         geometry = GridGeometry(count: count, cell: metrics.cell, flow: metrics.flow,
-                                viewport: view.enclosingScrollView?.contentSize ?? view.bounds.size, inset: GridGeometry.defaultInset)
+                                viewport: view.enclosingScrollView?.contentSize ?? view.bounds.size, inset: GridGeometry.defaultInset,
+                                sections: sections, header: FileGridView.headerHeight)
     }
 
     override var collectionViewContentSize: NSSize { geometry.contentSize }
@@ -84,6 +86,8 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
     /// Called when the user changes the selection, by mouse or keyboard.
     var onSelectionChange: (() -> Void)?
     var openSelection: (() -> Void)?
+    /// Space, as in the Finder, when it is not part of a name being typed.
+    var toggleQuickLook: (() -> Void)?
     var goBack: (() -> Void)?
     var typeSelectName: ((Int) -> String?)?
     /// What a slow second click on the name of the only selected item should do, if anything.
@@ -96,6 +100,8 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
     private var anchor: Int?
     private var typed = ""
     private var typedAt = Date.distantPast
+    /// A name is being typed to select an item: a key within a second belongs to it.
+    var isTypingName: Bool { !typed.isEmpty && Date().timeIntervalSince(typedAt) <= 1 }
     private var pendingRename: (() -> Void)?
     private var renameDelay: Task<Void, Never>?
     private var downLocation = NSPoint.zero
@@ -111,6 +117,47 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
         register(FileGridItem.self, forItemWithIdentifier: FileGridItem.identifier)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: Groups
+
+    static let headerHeight: CGFloat = 30
+    /// How many items each group shows (none when collapsed); empty without groups. Only the
+    /// modes that fill rows group their items.
+    private(set) var sections: [Int] = []
+    private var headerContent: [(title: String, count: String, expanded: Bool)] = []
+    private var headerViews: [GroupHeaderView] = []
+    /// A group's header was clicked: its position among the groups.
+    var onToggleGroup: ((Int) -> Void)?
+
+    func showGroups(_ sections: [Int], headers: [(title: String, count: String, expanded: Bool)]) {
+        let flowing = grid.metrics.flow == .rows
+        self.sections = flowing ? sections : []
+        headerContent = flowing ? headers : []
+        grid.invalidateLayout()
+        placeHeaders()
+    }
+
+    /// The header views, one per group, where the geometry puts them.
+    private func placeHeaders() {
+        while headerViews.count > headerContent.count { headerViews.removeLast().removeFromSuperview() }
+        while headerViews.count < headerContent.count {
+            let view = GroupHeaderView()
+            let position = headerViews.count
+            view.onToggle = { [weak self] in self?.onToggleGroup?(position) }
+            addSubview(view)
+            headerViews.append(view)
+        }
+        let geometry = currentGeometry
+        for (position, view) in headerViews.enumerated() {
+            let content = headerContent[position]
+            view.show(title: content.title, count: content.count, expanded: content.expanded)
+            view.frame = geometry.headerFrame(at: position)
+        }
+    }
+
+    /// The header under a point, as its group's position.
+    func headerIndex(at point: NSPoint) -> Int? { currentGeometry.headerIndex(at: point) }
+    var headerViewsForSmoke: [GroupHeaderView] { headerViews }
 
     /// The number of items per line follows the size of the scroll view.
     func watchViewport(of scroll: NSScrollView) {
@@ -158,7 +205,8 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
     /// a change of mode, of size or of the number of items.
     var currentGeometry: GridGeometry {
         GridGeometry(count: numberOfSections > 0 ? numberOfItems(inSection: 0) : 0, cell: grid.metrics.cell, flow: grid.metrics.flow,
-                     viewport: enclosingScrollView?.contentSize ?? bounds.size, inset: GridGeometry.defaultInset)
+                     viewport: enclosingScrollView?.contentSize ?? bounds.size, inset: GridGeometry.defaultInset,
+                     sections: sections, header: Self.headerHeight)
     }
 
     func frame(of index: Int) -> NSRect? {
@@ -200,6 +248,7 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
 
     override func layout() {
         super.layout()
+        placeHeaders()
         let wanted = neededSize
         if frame.size != wanted { setFrameSize(wanted) }
         if let index = pendingReveal, let frame = frame(of: index), bounds.contains(frame) { scrollToVisible(frame) }
@@ -262,6 +311,7 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
             typeSelect(text)
             return
         }
+        if event.keyCode == 49, flags.isEmpty, let toggleQuickLook { toggleQuickLook(); return }
         super.keyDown(with: event)
     }
 

@@ -122,24 +122,131 @@ public struct ExplorerSearchLibrary {
     }
 }
 
+/// A Finder tag colour, as `_kMDItemUserTags` numbers them ("Name\n6" is red).
+public enum FinderTagColor: Int, Codable, CaseIterable, Sendable {
+    case none = 0, gray, green, purple, blue, yellow, red, orange
+}
+
+public struct FinderTag: Codable, Equatable, Hashable, Sendable {
+    public var name: String
+    public var color: FinderTagColor
+    public init(name: String, color: FinderTagColor = .none) { self.name = name; self.color = color }
+}
+
 public enum FinderTags {
-    public static func read(_ url: URL) throws -> [String] {
+    /// The attribute the Finder keeps tags in, with their colours (`tagNamesKey` gives the names only).
+    public static let attribute = "com.apple.metadata:_kMDItemUserTags"
+
+    public static func read(_ url: URL) throws -> [String] { try readDetailed(url).map(\.name) }
+
+    /// The tags with their colours. No attribute: the names the system gives, without colour; an
+    /// unreadable attribute: none.
+    public static func readDetailed(_ url: URL) throws -> [FinderTag] {
         guard url.isFileURL, ExplorerSearchSpec.mayShow(url) else { throw CocoaError(.fileReadNoPermission) }
-        let fresh = URL(fileURLWithPath: url.path)
-        return try fresh.resourceValues(forKeys: [.tagNamesKey]).tagNames ?? []
+        let path = url.path
+        let size = getxattr(path, attribute, nil, 0, 0, XATTR_NOFOLLOW)
+        if size < 0 {
+            guard errno == ENOATTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let names = try URL(fileURLWithPath: path).resourceValues(forKeys: [.tagNamesKey]).tagNames ?? []
+            return names.map { FinderTag(name: $0) }
+        }
+        guard size > 0 else { return [] }
+        var data = Data(count: size)
+        let read = data.withUnsafeMutableBytes { getxattr(path, attribute, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
+        guard read >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return decode(data.prefix(read))
     }
 
-    /// Each operation touches just the requested tag and keeps other tag names.
-    public static func change(_ tag: String, add: Bool, at url: URL) throws {
+    /// "Name\nN" strings of a property list; a name without a known colour number keeps its text.
+    public static func decode(_ data: Data) -> [FinderTag] {
+        guard let strings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String] else { return [] }
+        return strings.compactMap { text in
+            if let cut = text.lastIndex(of: "\n"), let number = Int(text[text.index(after: cut)...]),
+               let color = FinderTagColor(rawValue: number) {
+                let name = String(text[..<cut])
+                return name.isEmpty ? nil : FinderTag(name: name, color: color)
+            }
+            return text.isEmpty ? nil : FinderTag(name: text)
+        }
+    }
+
+    public static func encode(_ tags: [FinderTag]) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: tags.map { "\($0.name)\n\($0.color.rawValue)" }, format: .binary, options: 0)
+    }
+
+    /// Each operation touches just the requested tag and keeps the other tags with their colours
+    /// (writing the names alone, as `tagNamesKey` does, took every colour off). A new tag takes
+    /// `color`.
+    public static func change(_ tag: String, add: Bool, at url: URL, color: FinderTagColor = .none) throws {
         let value = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.utf8.count <= 255, !value.contains(where: { $0.isNewline }) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        var tags = try read(url)
-        let contains = tags.contains { $0.caseInsensitiveCompare(value) == .orderedSame }
+        var tags = try readDetailed(url)
+        let contains = tags.contains { $0.name.caseInsensitiveCompare(value) == .orderedSame }
         guard contains != add else { return }
-        if add { tags.append(value) } else { tags.removeAll { $0.caseInsensitiveCompare(value) == .orderedSame } }
-        let destination = NSURL(fileURLWithPath: url.path)
-        try destination.setResourceValue(tags, forKey: .tagNamesKey)
+        if add { tags.append(FinderTag(name: value, color: color)) }
+        else { tags.removeAll { $0.name.caseInsensitiveCompare(value) == .orderedSame } }
+        try write(tags, at: url)
+    }
+
+    static func write(_ tags: [FinderTag], at url: URL) throws {
+        let path = url.path
+        if tags.isEmpty {
+            guard removexattr(path, attribute, XATTR_NOFOLLOW) == 0 || errno == ENOATTR else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return
+        }
+        let data = try encode(tags)
+        let result = data.withUnsafeBytes { setxattr(path, attribute, $0.baseAddress, data.count, 0, XATTR_NOFOLLOW) }
+        guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+}
+
+/// Tags the app has seen on items, for the tree's Tags section: each once (case aside), with
+/// the latest colour it was seen with, in the order first seen, up to 200 (the oldest go).
+@MainActor
+public struct SeenTags {
+    public static let limit = 200
+    public static let changed = Notification.Name("MyExplorer.seenTagsChanged")
+    private let defaults: UserDefaults
+    private let key = "navigation.seenTags.v1"
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public var tags: [FinderTag] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([FinderTag].self, from: data)) ?? []
+    }
+
+    /// `excluding` leaves out names the section shows already (the system colours, by name).
+    public func record(_ seen: [FinderTag], excluding: Set<String> = []) {
+        let skip = Set(excluding.map { $0.lowercased() })
+        var list = tags
+        var changed = false
+        for tag in seen where !skip.contains(tag.name.lowercased()) {
+            if let index = list.firstIndex(where: { $0.name.caseInsensitiveCompare(tag.name) == .orderedSame }) {
+                // Only a new colour is a change: reading the same tags again writes nothing.
+                if tag.color != .none, list[index].color != tag.color { list[index].color = tag.color; changed = true }
+            } else {
+                list.append(tag); changed = true
+            }
+        }
+        if list.count > Self.limit { list.removeFirst(list.count - Self.limit) }
+        guard changed, let data = try? JSONEncoder().encode(list) else { return }
+        defaults.set(data, forKey: key)
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    public func remove(_ name: String) {
+        let list = tags.filter { $0.name.caseInsensitiveCompare(name) != .orderedSame }
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        defaults.set(data, forKey: key)
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    /// The colour a tag of this name was seen with, for a new tag of the same name.
+    public func color(of name: String) -> FinderTagColor {
+        tags.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.color ?? .none
     }
 }

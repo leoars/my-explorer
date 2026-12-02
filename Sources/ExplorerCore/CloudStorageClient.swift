@@ -17,6 +17,8 @@ public struct CloudStorageClient: Sendable {
         case .s3: backend = try S3CloudBackend(connection: connection, credentials: credentials)
         case .azure: backend = try AzureCloudBackend(connection: connection, credentials: credentials)
         case .gcs: backend = try GCSCloudBackend(connection: connection, credentials: credentials)
+        // SFTP is a RemoteFileSystem of its own (ExplorerSFTP), not an object store.
+        case .sftp: throw CloudFailure(.invalidConfiguration)
         }
     }
 

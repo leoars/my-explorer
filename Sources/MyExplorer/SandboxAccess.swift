@@ -53,9 +53,10 @@ final class SandboxAccess {
     func covers(_ url: URL) -> Bool { url.isFileURL && store.covers(url) }
 
     /// Shows the open panel and keeps what the person chose. Returns the granted folders (none
-    /// when the panel is cancelled).
+    /// when the panel is cancelled). `marksAnswered` false (a file from outside) leaves the
+    /// first-launch question for a later launch.
     @discardableResult
-    func request(_ request: Request, in window: NSWindow?) async -> [URL] {
+    func request(_ request: Request, in window: NSWindow?, marksAnswered: Bool = true) async -> [URL] {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -94,12 +95,31 @@ final class SandboxAccess {
             }
         }
         guard !granted.isEmpty else { return [] }
-        store.answeredFirstLaunch = true
+        if marksAnswered { store.answeredFirstLaunch = true }
         // The panel's own access lasts until the app quits; the bookmark's is what the next launch
         // has. Start it now, so revoking later stops the same access.
         activate()
         onChange?()
         return granted
+    }
+
+    /// A folder handed over from outside (the Dock, `open -a`) comes with its access for this run;
+    /// keeping it as a grant (decision D5) lets the next launch read it too, and shows it in Folder
+    /// Access, where it can be removed. Only this grant is started: restarting every access, as
+    /// `activate()` does, could refuse a folder a restored tab is reading. A removal in the same run
+    /// does not end the access the system gave with the folder; it lasts until the app quits.
+    func adopt(_ folder: URL) {
+        guard folder.isFileURL, store.needsGrant(for: folder) else { return }
+        do {
+            guard let grant = try store.adopt(folder) else { return }
+            if active[grant.path] == nil, let url = try? store.resolve(grant), url.startAccessingSecurityScopedResource() {
+                active[grant.path] = url
+            }
+            unavailable.remove(grant.path)
+            onChange?()
+        } catch {
+            NSLog("My Explorer could not keep access to %@: %@", folder.path, error.localizedDescription)
+        }
     }
 
     func revoke(path: String) {
@@ -128,7 +148,8 @@ final class SandboxAccess {
     /// The first-launch question: the whole disk, some folders, or nothing for now. It comes back
     /// until answered; afterwards Options › Folder access… does the same.
     func askOnFirstLaunch(in window: NSWindow) {
-        guard !store.answeredFirstLaunch, store.grants.isEmpty else { return }
+        // Only the answer counts: a folder kept from outside before the answer is no answer.
+        guard !store.answeredFirstLaunch else { return }
         let alert = NSAlert()
         alert.messageText = L10n.text("access.first.title")
         alert.informativeText = L10n.text("access.first.message")

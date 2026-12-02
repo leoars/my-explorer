@@ -16,14 +16,17 @@ public final class ExplorerTab: Identifiable {
     public var groupSortAscending = true
     public private(set) var displayedPath: String?
     public private(set) var pendingInitialLoad: Bool
+    /// What the first load selects (an item revealed from outside the app).
+    private var initialSelection: Set<String>?
     public private(set) var restorationUnavailableURL: URL?
     private var restorationCandidate: (original: URL, fallback: URL)?
     private var restorationRevision = 0
     private var restorationTask: Task<Void, Never>?
 
     init(url: URL, reader: any DirectoryReading, observer: (any DirectoryChangeObserving)?, sortKey: EntrySortKey,
-         sortAscending: Bool, showHidden: Bool, restorationFallback: URL?) {
+         sortAscending: Bool, showHidden: Bool, restorationFallback: URL?, initialSelection: Set<String>? = nil) {
         self.sortKey = sortKey
+        self.initialSelection = initialSelection
         self.sortAscending = sortAscending
         pendingInitialLoad = true
         session = DirectorySession(url: url, reader: reader, observer: observer, showHidden: showHidden)
@@ -36,6 +39,7 @@ public final class ExplorerTab: Identifiable {
     /// Call before explicit navigation/reload/hidden-item changes so a stale restore cannot take over.
     public func prepareForUserNavigation() {
         pendingInitialLoad = false
+        initialSelection = nil
         restorationRevision += 1
         restorationCandidate = nil
         restorationUnavailableURL = nil
@@ -45,7 +49,9 @@ public final class ExplorerTab: Identifiable {
     fileprivate func loadIfPending() {
         guard pendingInitialLoad else { return }
         pendingInitialLoad = false
-        session.navigate(.reload)
+        let selection = initialSelection
+        initialSelection = nil
+        session.navigate(.reload, selecting: selection)
     }
 
     fileprivate func recoverInitialFailure(ifStillPresent: @escaping @MainActor () -> Bool) {
@@ -92,10 +98,11 @@ public final class ExplorerWorkspace {
 
     @discardableResult
     public func addTab(at url: URL, select: Bool = true, sortKey: EntrySortKey = .name, sortAscending: Bool = true,
-                       showHidden: Bool = false, startLoading: Bool = true, restorationFallback: URL? = nil) -> ExplorerTab {
+                       showHidden: Bool = false, startLoading: Bool = true, restorationFallback: URL? = nil,
+                       initialSelection: Set<String>? = nil) -> ExplorerTab {
         let tab = ExplorerTab(url: url, reader: reader, observer: DeferredTabObserver(factory: observerFactory),
                               sortKey: sortKey, sortAscending: sortAscending, showHidden: showHidden,
-                              restorationFallback: restorationFallback)
+                              restorationFallback: restorationFallback, initialSelection: initialSelection)
         tabs.append(tab)
         if select || activeID == nil { activeID = tab.id }
         tab.session.onChange = { [weak self, weak tab] in
@@ -114,6 +121,14 @@ public final class ExplorerWorkspace {
         onChange?(nil)
         if startLoading { tab.loadIfPending() }
         return tab
+    }
+
+    /// The tab that shows `url` now, preferring the active one.
+    public func tab(showing url: URL) -> ExplorerTab? {
+        let identity = url.explorerIdentity
+        let showing = { (tab: ExplorerTab) in tab.session.history.current.url.explorerIdentity == identity }
+        if let active = activeTab, showing(active) { return active }
+        return tabs.first(where: showing)
     }
 
     public func select(_ id: UUID) {

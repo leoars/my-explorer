@@ -38,6 +38,7 @@ extension Localization {
 
     func directoryError(_ failure: DirectoryFailure?, displayPath: String? = nil) -> String? {
         guard let failure else { return nil }
+        if let message = failure.presentable { return text("error.open_directory", displayPath ?? failure.path, message) }
         if let reason = failure.cloudReason {
             return text("error.open_directory", displayPath ?? failure.path, text("cloud.error.\(reason.rawValue)"))
         }

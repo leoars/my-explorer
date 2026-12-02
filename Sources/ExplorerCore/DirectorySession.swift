@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
+/// An error that carries its own message for the person (a remote server's, already translated).
+public protocol PresentableFailure: Error {
+    var presentableMessage: String { get }
+}
+
 public struct DirectoryFailure: Sendable {
     public enum Reason: Sendable { case permission, notFound, notDirectory, other }
     public let path: String
     public let reason: Reason
     public let diagnostic: String
     public let cloudReason: CloudFailure.Reason?
+    /// The reading gave up waiting (the app's own limit, or the system's).
+    public let isTimeout: Bool
+    /// The message of a `PresentableFailure`, shown as it is.
+    public let presentable: String?
 
     public init(path: String, error: any Error) {
         self.path = path
+        presentable = (error as? PresentableFailure)?.presentableMessage
         diagnostic = error.localizedDescription
         cloudReason = (error as? CloudFailure)?.reason
         let ns = error as NSError
         let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+        isTimeout = [ns, underlying].contains { $0?.domain == NSPOSIXErrorDomain && $0?.code == Int(ETIMEDOUT) }
         if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileReadNoPermission.rawValue {
             reason = .permission
         } else if ns.domain == NSCocoaErrorDomain && [CocoaError.fileNoSuchFile.rawValue, CocoaError.fileReadNoSuchFile.rawValue].contains(ns.code) {
@@ -29,6 +40,8 @@ public struct DirectoryFailure: Sendable {
 @MainActor
 public final class DirectorySession {
     public private(set) var history: NavigationHistory
+    /// The folder being read, while a reading is under way (the history moves there once it is read).
+    public private(set) var loadingURL: URL?
     public private(set) var entries: [FileEntry] = []
     public private(set) var isLoading = false
     public private(set) var isAutoRefreshing = false
@@ -54,6 +67,9 @@ public final class DirectorySession {
     /// began before the rename lists the old name, and must not undo what is on screen.
     private var placed: [String: (entry: FileEntry, reading: Int)] = [:]
     private var task: Task<Void, Never>?
+    /// The selection asked for by a reading still under way (an item revealed from outside), so a
+    /// reload of the same folder that replaces that reading keeps it.
+    private var pendingSelection: (path: String, paths: Set<String>)?
 
     public init(url: URL, reader: any DirectoryReading = DirectoryReader(), observer: (any DirectoryChangeObserving)? = nil, showHidden: Bool = false) {
         history = NavigationHistory(url: url)
@@ -69,6 +85,7 @@ public final class DirectorySession {
     }
 
     public func cancelLoading() {
+        pendingSelection = nil
         generation += 1
         task?.cancel()
         task = nil
@@ -93,8 +110,16 @@ public final class DirectorySession {
         return navigate(.reload)
     }
 
-    private func performNavigation(_ action: NavigationAction, automatic: Bool, selection: Set<String>? = nil) -> Task<Void, Never> {
-        var candidate = history
+    /// Puts back a history kept before (a drag that opened folders and was cancelled): its
+    /// folder is read again, as Back would, with its selection, scroll position and Forward.
+    @discardableResult
+    public func restore(_ saved: NavigationHistory) -> Task<Void, Never> {
+        performNavigation(.reload, automatic: false, replacing: saved)
+    }
+
+    private func performNavigation(_ action: NavigationAction, automatic: Bool, selection: Set<String>? = nil,
+                                   replacing saved: NavigationHistory? = nil) -> Task<Void, Never> {
+        var candidate = saved ?? history
         switch action {
         case .visit(let url): candidate.visit(url)
         case .back: candidate.goBack()
@@ -102,12 +127,21 @@ public final class DirectorySession {
         case .up: candidate.goUp()
         case .reload: break
         }
-        if let selection { candidate.remember(selection: selection, scrollOffset: 0) }
+        if let selection {
+            candidate.remember(selection: selection, scrollOffset: 0)
+            pendingSelection = (candidate.current.url.explorerIdentity, selection)
+        } else if saved == nil, case .reload = action, isLoading, let pending = pendingSelection,
+                  pending.path == candidate.current.url.explorerIdentity {
+            candidate.remember(selection: pending.paths, scrollOffset: candidate.current.scrollOffset)
+        } else {
+            pendingSelection = nil
+        }
         if candidate.current.url.explorerIdentity != history.current.url.explorerIdentity { stopWatching() }
         generation += 1
         let request = generation
         task?.cancel()
         isLoading = true
+        loadingURL = candidate.current.url
         isAutoRefreshing = automatic
         failure = nil
         ensureWatching(candidate.current.url)
@@ -123,6 +157,7 @@ public final class DirectorySession {
                     self.onWillApplyAutoRefresh?()
                     committed.remember(selection: self.history.current.selectedPaths, scrollOffset: self.history.current.scrollOffset)
                 }
+                self.pendingSelection = nil
                 self.history = committed
                 // A reading begun after the removal is the truth; older ones are filtered.
                 self.forgotten = self.forgotten.filter { $0.value >= request }
@@ -136,13 +171,16 @@ public final class DirectorySession {
                 self.history.remember(selection: self.history.current.selectedPaths.intersection(Set(result.map(\.id))),
                                       scrollOffset: self.history.current.scrollOffset)
                 self.isLoading = false
+                self.loadingURL = nil
                 self.isAutoRefreshing = false
                 self.onChange?()
                 self.resumeWatching()
             } catch {
                 guard let self, request == self.generation else { return }
+                self.pendingSelection = nil
                 if automatic { self.onWillApplyAutoRefresh?() }
                 self.isLoading = false
+                self.loadingURL = nil
                 self.isAutoRefreshing = false
                 self.failure = DirectoryFailure(path: destination.current.url.explorerIdentity, error: error)
                 self.onChange?()

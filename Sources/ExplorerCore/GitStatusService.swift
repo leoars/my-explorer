@@ -13,6 +13,9 @@ public enum GitInspectionResult: Sendable {
     case unavailable
     case failed(GitInspectionIssue)
     case skipped(GitInspectionIssue)
+    /// The folder is in a repository whose files this process may not read (in the App Sandbox, a
+    /// granted subfolder of a repository whose root was not granted). The URL is the folder to grant.
+    case noAccess(URL)
 }
 
 /// Read-only Git inspection. Never launches Apple's developer-tools installation shim.
@@ -34,15 +37,64 @@ public actor GitStatusService {
         self.outputLimit = max(1024, min(16 * 1024 * 1024, outputLimit))
     }
 
+    /// The first git that runs (`git --version`), checked once per launch. Never `/usr/bin/git`: it
+    /// is the `xcrun` shim, refused in the App Sandbox. A candidate that is there but does not run
+    /// (a Homebrew build whose libraries the sandbox refuses) gives way to the next one.
     public nonisolated static func discoverExecutable() -> URL? {
-        let candidates = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git",
-                          "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
-        return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0) }
+        discoveryLock.withLock {
+            if discoveryDone { return discovered }
+            discovered = discover(candidates: defaultCandidates, runs: runsVersion)
+            discoveryDone = true
+            return discovered
+        }
+    }
+    public static var defaultCandidates: [String] { candidates(selectedDeveloper: selectedDeveloperDirectory()) }
+    /// Homebrew first, then the developer folder chosen with `xcode-select -s` (another Xcode, such
+    /// as a beta), then the usual Command Line Tools and Xcode. No duplicates, and never `/usr/bin`.
+    static func candidates(selectedDeveloper: URL?) -> [String] {
+        var list = ["/opt/homebrew/bin/git", "/usr/local/bin/git"]
+        if let selectedDeveloper {
+            let path = selectedDeveloper.standardizedFileURL.appendingPathComponent("usr/bin/git").path
+            if !path.hasPrefix("/usr/bin/") { list.append(path) }
+        }
+        for path in ["/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git"] where !list.contains(path) {
+            list.append(path)
+        }
+        return list
+    }
+    /// Where `xcode-select -s` points, read from its link without running any tool (`xcode-select`
+    /// and `xcrun` are refused in the App Sandbox). Absent when the choice was never changed.
+    static func selectedDeveloperDirectory(link: String = "/var/db/xcode_select_link") -> URL? {
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link), !target.isEmpty else { return nil }
+        let base = URL(fileURLWithPath: link).deletingLastPathComponent()
+        let url = target.hasPrefix("/") ? URL(fileURLWithPath: target) : base.appendingPathComponent(target)
+        return url.standardizedFileURL
+    }
+    private nonisolated static let discoveryLock = NSLock()
+    nonisolated(unsafe) private static var discoveryDone = false
+    nonisolated(unsafe) private static var discovered: URL?
+    static func discover(candidates: [String], runs: (URL) -> Bool) -> URL? {
+        candidates.lazy.filter { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }.first(where: runs)
+    }
+    static func runsVersion(_ executable: URL) -> Bool {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--version"]
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "LC_ALL": "C"]
+        process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        guard (try? process.run()) != nil else { return false }
+        if done.wait(timeout: .now() + 5) == .timedOut { process.terminate(); return false }
+        return process.terminationStatus == 0
     }
 
     public func inspect(directory: URL, force: Bool = false) async -> GitInspectionResult {
         let discovery = await GitWorker.perform(cancelled: GitDiscovery.failed(.cancelled), rejected: .failed(.resourceLimit), timedOut: .failed(.timedOut)) { control in
-            do { return try GitRepositoryLocation.discover(directory, control: control).map(GitDiscovery.found) ?? .absent }
+            do {
+                guard let found = try GitRepositoryLocation.discover(directory, control: control) else { return .absent }
+                return found.deniedFolder().map(GitDiscovery.denied) ?? .found(found)
+            }
             catch let issue as GitInspectionIssue { return .failed(issue) }
             catch { return .failed(.unreadableRepository) }
         }
@@ -52,6 +104,7 @@ public actor GitStatusService {
         case .found(let found): location = found
         case .absent: return .notRepository
         case .failed(let issue): return Self.failure(issue)
+        case .denied(let folder): return .noAccess(folder)
         }
         guard let executable else { return .unavailable }
         let key = location.gitDirectory.path + "\n" + location.root.path
@@ -192,7 +245,7 @@ public actor GitStatusService {
     }
 }
 
-private enum GitDiscovery: Sendable { case found(GitRepositoryLocation), absent, failed(GitInspectionIssue) }
+private enum GitDiscovery: Sendable { case found(GitRepositoryLocation), absent, failed(GitInspectionIssue), denied(URL) }
 
 private struct GitRepositoryLocation: Sendable {
     let root: URL
@@ -231,6 +284,24 @@ private struct GitRepositoryLocation: Sendable {
             current.deleteLastPathComponent()
         }
         throw GitInspectionIssue.resourceLimit
+    }
+
+    /// The folder to grant when the system refuses to read the work tree or the Git folder. Only a
+    /// refusal counts (`EPERM`, `EACCES`): a missing or unusual file is left to the usual checks.
+    /// The App Sandbox lets the metadata of every path be read, so discovery finds the repository
+    /// even when its files are out of reach.
+    func deniedFolder() -> URL? {
+        func refused(_ url: URL, flags: Int32) -> Bool {
+            let descriptor = Darwin.open(url.path, flags | O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+            if descriptor >= 0 { Darwin.close(descriptor); return false }
+            return errno == EPERM || errno == EACCES
+        }
+        if refused(root, flags: O_DIRECTORY) { return root }
+        guard refused(gitDirectory.appendingPathComponent("HEAD"), flags: O_NOFOLLOW)
+                || refused(commonDirectory.appendingPathComponent("config"), flags: O_NOFOLLOW) else { return nil }
+        // A linked worktree: the main repository holds both folders when its Git folder is `.git`.
+        let main = commonDirectory.lastPathComponent == ".git" ? commonDirectory.deletingLastPathComponent() : commonDirectory
+        return gitDirectory.path.hasPrefix(main.path + "/") ? main : gitDirectory
     }
 
     private static func validateStorage(_ directory: URL, control: GitRunControl) throws {

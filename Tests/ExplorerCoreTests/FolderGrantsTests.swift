@@ -126,4 +126,30 @@ struct FolderGrantsTests {
         let results = store.resolveAll { _ in true }
         #expect(results.first?.url == nil)
     }
+
+    @Test func folderFromOutsideIsAdoptedOnlyWhenNotCovered() throws {
+        let (root, defaults, name) = try fixture()
+        defer { cleanUp(root, name) }
+        let granted = root.appendingPathComponent("Granted", isDirectory: true)
+        let inside = granted.appendingPathComponent("Inside", isDirectory: true)
+        let other = root.appendingPathComponent("Other", isDirectory: true)
+        for folder in [inside, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data().write(to: granted.appendingPathComponent("file.txt"))
+        let store = FolderGrantStore(defaults: defaults, bookmarks: PlainBookmarks())
+        try store.add(granted)
+        // The granted folder, a folder inside it and a file's folder inside it need nothing.
+        #expect(!store.needsGrant(for: granted))
+        #expect(!store.needsGrant(for: inside))
+        #expect(!store.needsGrant(for: granted.appendingPathComponent("file.txt").deletingLastPathComponent()))
+        #expect(try store.adopt(inside) == nil)
+        #expect(store.grants.count == 1)
+        // A new folder becomes a grant that persists and resolves.
+        #expect(store.needsGrant(for: other))
+        let adopted = try #require(try store.adopt(other))
+        #expect(store.grants.count == 2)
+        #expect(FolderGrantStore.normalized(try store.resolve(adopted).path) == FolderGrantStore.normalized(other.path))
+        #expect(FolderGrantStore(defaults: defaults, bookmarks: PlainBookmarks()).grants.map(\.path) == store.grants.map(\.path))
+        #expect(try store.adopt(other) == nil)
+        #expect(store.grants.count == 2)
+    }
 }

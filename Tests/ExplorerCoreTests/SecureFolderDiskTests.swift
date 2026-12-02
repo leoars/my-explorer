@@ -139,4 +139,20 @@ final class SecureFolderDiskTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: source.appendingPathComponent("arquivo privado").path))
         XCTAssertFalse(fm.fileExists(atPath: conflict.path))
     }
+
+    /// Where a folder is decides before any password: synced places and the home folder itself
+    /// are refused, an ordinary folder passes.
+    func testLocationIsCheckedBeforeAnything() throws {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let drive = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Pasta")
+        let provider = home.appendingPathComponent("Library/CloudStorage/Algum-Servico/Pasta")
+        XCTAssertEqual(SecureFolderService.locationProblem(drive), .synchronizedLocation)
+        XCTAssertEqual(SecureFolderService.locationProblem(provider), .synchronizedLocation)
+        XCTAssertEqual(SecureFolderService.locationProblem(home), .unsupportedLocation)
+        XCTAssertEqual(SecureFolderService.locationProblem(URL(string: "https://example.com/a")!), .unsupportedLocation)
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("vault-location-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: plain) }
+        XCTAssertNil(SecureFolderService.locationProblem(plain))
+    }
 }

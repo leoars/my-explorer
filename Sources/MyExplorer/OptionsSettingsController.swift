@@ -4,8 +4,8 @@ import ExplorerCore
 import ExplorerLocalization
 
 #if APP_STORE
-/// The App Store updates the app, so Options has no update controls; protected folders and the
-/// assistant connection are not part of that build either (docs/APP-STORE.md).
+/// The App Store updates the app, so Options has no update controls; protected folders are not
+/// part of that build either (docs/APP-STORE.md).
 typealias OptionsUpdater = Never
 #else
 typealias OptionsUpdater = GitHubUpdater
@@ -17,8 +17,21 @@ final class OptionsSettingsController: DialogWindowController {
     private let updates = NSButton(checkboxWithTitle: L10n.text("updates.option"), target: nil, action: nil)
     private let updateStatus = NSTextField(wrappingLabelWithString: "")
     private let updater: GitHubUpdater?
+    let fileViewer = NSButton(checkboxWithTitle: L10n.text("options.file_viewer"), target: nil, action: nil)
+    /// Asks before the system setting changes; a smoke run answers by itself.
+    var confirmFileViewer: (NSWindow?, @escaping (Bool) -> Void) -> Void = { window, done in
+        let alert = NSAlert()
+        alert.messageText = L10n.text("options.file_viewer")
+        alert.informativeText = L10n.text("options.file_viewer_help")
+        alert.addButton(withTitle: L10n.text("options.file_viewer_confirm"))
+        alert.addButton(withTitle: L10n.text("dialog.cancel"))
+        if let window { alert.beginSheetModal(for: window) { done($0 == .alertFirstButtonReturn) } }
+        else { done(alert.runModal() == .alertFirstButtonReturn) }
+    }
     #endif
     let confirmDeletion: NSButton
+    let recordMacroTiming = NSButton(checkboxWithTitle: L10n.text("options.record_macro_timing"), target: nil, action: nil)
+    let selectNextAfterDeletion = NSButton(checkboxWithTitle: L10n.text("options.select_next_after_deletion"), target: nil, action: nil)
     let restoreFolder: NSButton
     let restoreTabs: NSButton
     let expandTree: NSButton
@@ -34,6 +47,12 @@ final class OptionsSettingsController: DialogWindowController {
     /// is used once.
     var onLanguageChange: ((AppLanguage) -> Void)?
     private let language = NSPopUpButton()
+    let gitInApp = NSButton(checkboxWithTitle: L10n.text("git.run_in_app"), target: nil, action: nil)
+    let gitName = NSTextField(string: "")
+    let gitEmail = NSTextField(string: "")
+    private let gitIdentityStatus = NSTextField(wrappingLabelWithString: "")
+    private var gitHelpLabels: [NSTextField] = []
+    private var gitStack: NSStackView?
     let showFavorites = NSButton(checkboxWithTitle: L10n.text("options.show_favorites"), target: nil, action: nil)
     let showRecents = NSButton(checkboxWithTitle: L10n.text("options.show_recents"), target: nil, action: nil)
     let recentLimit = NSPopUpButton()
@@ -60,6 +79,18 @@ final class OptionsSettingsController: DialogWindowController {
         confirmDeletion.action = #selector(deletionChanged)
         confirmDeletion.state = ExplorerStyle.browserPreferences.confirmDeletion ? .on : .off
         confirmDeletion.setAccessibilityIdentifier("options.confirmDeletion")
+        selectNextAfterDeletion.target = self
+        selectNextAfterDeletion.action = #selector(selectNextChanged)
+        selectNextAfterDeletion.state = ExplorerStyle.browserPreferences.selectNextAfterDeletion ? .on : .off
+        selectNextAfterDeletion.setAccessibilityIdentifier("options.selectNextAfterDeletion")
+        let selectNextHelp = NSTextField(wrappingLabelWithString: L10n.text("options.select_next_after_deletion_help"))
+        selectNextHelp.textColor = .secondaryLabelColor
+        recordMacroTiming.target = self
+        recordMacroTiming.action = #selector(macroTimingChanged)
+        recordMacroTiming.state = ExplorerStyle.browserPreferences.recordMacroTiming ? .on : .off
+        recordMacroTiming.setAccessibilityIdentifier("options.recordMacroTiming")
+        let macroTimingHelp = NSTextField(wrappingLabelWithString: L10n.text("options.record_macro_timing_help"))
+        macroTimingHelp.textColor = .secondaryLabelColor
         expandTree.target = self
         expandTree.action = #selector(expandTreeChanged)
         expandTree.state = ExplorerStyle.browserPreferences.expandTreeToOpenFolder ? .on : .off
@@ -87,6 +118,12 @@ final class OptionsSettingsController: DialogWindowController {
         tabsHelp.textColor = .secondaryLabelColor
         #if !APP_STORE
         let master = NSButton(title: L10n.text("vault.master"), target: self, action: #selector(configureMaster))
+        fileViewer.target = self
+        fileViewer.action = #selector(fileViewerChanged)
+        fileViewer.setAccessibilityIdentifier("options.fileViewer")
+        refreshFileViewer()
+        let fileViewerHelp = NSTextField(wrappingLabelWithString: L10n.text("options.file_viewer_help"))
+        fileViewerHelp.textColor = .secondaryLabelColor
         updates.target = self
         updates.action = #selector(toggleUpdates)
         updates.isEnabled = updater?.canChangePreference == true
@@ -142,9 +179,9 @@ final class OptionsSettingsController: DialogWindowController {
         folderAccess.setAccessibilityIdentifier("options.folderAccess")
         let accessRow = NSStackView(views: [fonts, folderAccess])
         accessRow.spacing = 10
-        let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, accessRow])
+        let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, selectNextAfterDeletion, selectNextHelp, recordMacroTiming, macroTimingHelp, accessRow])
         #else
-        let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, updateControls, updateStatus, fonts, master])
+        let stack = NSStackView(views: [languageRow, restoreTabs, tabsHelp, restoreFolder, help, expandTree, expandTreeHelp, shortcutsSection, autoplayMedia, autoplayHelp, confirmDeletion, selectNextAfterDeletion, selectNextHelp, recordMacroTiming, macroTimingHelp, fileViewer, fileViewerHelp, updateControls, updateStatus, fonts, master])
         #endif
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -154,7 +191,6 @@ final class OptionsSettingsController: DialogWindowController {
         general.view = generalView
         generalView.addSubview(stack)
 
-        #if !APP_STORE
         let integrations = NSTabViewItem(identifier: "integrations")
         integrations.label = L10n.text("options.integrations")
         let integrationsView = NSView()
@@ -163,13 +199,40 @@ final class OptionsSettingsController: DialogWindowController {
         connect.setAccessibilityIdentifier("options.connectAssistant")
         connect.translatesAutoresizingMaskIntoConstraints = false
         integrationsView.addSubview(connect)
-        #endif
+        // Git: where the actions run (the direct version may choose) and the commit identity used
+        // inside the app when the repository has none (docs/APP-STORE.md, delivery G).
+        let gitTitle = NSTextField(labelWithString: L10n.text("git.options_title"))
+        gitTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        gitInApp.state = GitExecution.defaults.bool(forKey: GitExecution.inAppKey) ? .on : .off
+        gitInApp.target = self; gitInApp.action = #selector(gitInAppChanged)
+        gitInApp.setAccessibilityIdentifier("options.gitInApp")
+        gitInApp.isHidden = !GitExecution.canChoose
+        let inAppHelp = NSTextField(wrappingLabelWithString: L10n.text("git.run_in_app_help"))
+        inAppHelp.textColor = .secondaryLabelColor; inAppHelp.isHidden = !GitExecution.canChoose
+        gitName.stringValue = GitExecution.defaults.string(forKey: GitExecution.nameKey) ?? ""
+        gitEmail.stringValue = GitExecution.defaults.string(forKey: GitExecution.emailKey) ?? ""
+        for (field, key) in [(gitName, "git.identity_name"), (gitEmail, "git.identity_email")] {
+            field.placeholderString = L10n.text(key); field.setAccessibilityLabel(L10n.text(key))
+            field.target = self; field.action = #selector(gitIdentityChanged)
+            field.delegate = self
+            field.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        }
+        gitName.setAccessibilityIdentifier("options.gitName"); gitEmail.setAccessibilityIdentifier("options.gitEmail")
+        let identityTitle = NSTextField(labelWithString: L10n.text("git.identity_title"))
+        let identityRow = NSStackView(views: [gitName, gitEmail]); identityRow.spacing = 10
+        let identityHelp = NSTextField(wrappingLabelWithString: L10n.text("git.identity_help"))
+        identityHelp.textColor = .secondaryLabelColor
+        gitIdentityStatus.textColor = .systemRed
+        let gitStack = NSStackView(views: [gitTitle, gitInApp, inAppHelp, identityTitle, identityRow, identityHelp, gitIdentityStatus])
+        gitStack.orientation = .vertical; gitStack.alignment = .leading; gitStack.spacing = 8
+        gitStack.translatesAutoresizingMaskIntoConstraints = false
+        integrationsView.addSubview(gitStack)
+        gitHelpLabels = [inAppHelp, identityHelp, gitIdentityStatus]
+        self.gitStack = gitStack
 
         let tabs = NSTabView()
         tabs.addTabViewItem(general)
-        #if !APP_STORE
         tabs.addTabViewItem(integrations)
-        #endif
         tabs.selectTabViewItem(general)
         tabs.translatesAutoresizingMaskIntoConstraints = false
         guard let content = window.contentView else { return }
@@ -186,14 +249,19 @@ final class OptionsSettingsController: DialogWindowController {
             tabsHelp.widthAnchor.constraint(equalTo: stack.widthAnchor),
             expandTreeHelp.widthAnchor.constraint(equalTo: stack.widthAnchor),
             autoplayHelp.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            recentsHelp.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            recentsHelp.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            selectNextHelp.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            macroTimingHelp.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
-        #if !APP_STORE
         NSLayoutConstraint.activate([
             connect.leadingAnchor.constraint(equalTo: integrationsView.leadingAnchor, constant: 16),
             connect.topAnchor.constraint(equalTo: integrationsView.topAnchor, constant: 16),
-            updateStatus.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
+            gitStack.leadingAnchor.constraint(equalTo: integrationsView.leadingAnchor, constant: 16),
+            gitStack.trailingAnchor.constraint(equalTo: integrationsView.trailingAnchor, constant: -16),
+            gitStack.topAnchor.constraint(equalTo: connect.bottomAnchor, constant: 24)
+        ] + gitHelpLabels.map { $0.widthAnchor.constraint(equalTo: gitStack.widthAnchor) })
+        #if !APP_STORE
+        updateStatus.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         #endif
         // Tall enough for everything the General tab holds, in any language and font size.
         generalView.layoutSubtreeIfNeeded()
@@ -207,11 +275,31 @@ final class OptionsSettingsController: DialogWindowController {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     #if !APP_STORE
+    /// The checkbox shows the system's value, which another app may have changed meanwhile.
+    func refreshFileViewer() { fileViewer.state = ExplorerStyle.fileViewer.isEnabled ? .on : .off }
+    @objc private func fileViewerChanged(_ sender: NSButton) {
+        guard sender.state == .on else { ExplorerStyle.fileViewer.disable(); refreshFileViewer(); return }
+        confirmFileViewer(window) { [weak self] confirmed in
+            if confirmed { ExplorerStyle.fileViewer.enable() }
+            self?.refreshFileViewer()
+        }
+    }
     @objc private func checkForUpdates() { if let window { updater?.checkNow(from: window) } }
     @objc private func toggleUpdates(_ sender: NSButton) {
         updater?.setEnabled(sender.state == .on)
     }
     #endif
+    @objc private func gitInAppChanged(_ sender: NSButton) {
+        GitExecution.defaults.set(sender.state == .on, forKey: GitExecution.inAppKey)
+    }
+    /// Saved as typed; an identity that is not empty and not valid is shown and not used.
+    @objc func gitIdentityChanged(_ sender: Any?) {
+        let name = gitName.stringValue.trimmingCharacters(in: .whitespaces), email = gitEmail.stringValue.trimmingCharacters(in: .whitespaces)
+        GitExecution.defaults.set(name, forKey: GitExecution.nameKey)
+        GitExecution.defaults.set(email, forKey: GitExecution.emailKey)
+        let empty = name.isEmpty && email.isEmpty
+        gitIdentityStatus.stringValue = empty || GitRepositoryIdentity.isValid(name: name, email: email) ? "" : L10n.text("git.identity_invalid")
+    }
     @objc private func expandTreeChanged(_ sender: NSButton) {
         ExplorerStyle.browserPreferences.expandTreeToOpenFolder = sender.state == .on
         onExpandTreeChange?()
@@ -221,6 +309,12 @@ final class OptionsSettingsController: DialogWindowController {
     }
     @objc private func deletionChanged(_ sender: NSButton) {
         ExplorerStyle.browserPreferences.confirmDeletion = sender.state == .on
+    }
+    @objc private func macroTimingChanged(_ sender: NSButton) {
+        ExplorerStyle.browserPreferences.recordMacroTiming = sender.state == .on
+    }
+    @objc private func selectNextChanged(_ sender: NSButton) {
+        ExplorerStyle.browserPreferences.selectNextAfterDeletion = sender.state == .on
     }
     @objc private func changed(_ sender: NSButton) { preferences.setRestoreLastFolder(sender.state == .on); onChange?() }
     @objc private func tabsChanged(_ sender: NSButton) {
@@ -246,5 +340,12 @@ final class OptionsSettingsController: DialogWindowController {
     @objc private func languageChanged(_ sender: NSPopUpButton) {
         guard AppLanguage.allCases.indices.contains(sender.indexOfSelectedItem) else { return }
         onLanguageChange?(AppLanguage.allCases[sender.indexOfSelectedItem])
+    }
+}
+
+extension OptionsSettingsController: NSTextFieldDelegate {
+    /// The Git identity is kept when a field loses focus, not only on Return.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if let field = notification.object as? NSTextField, field === gitName || field === gitEmail { gitIdentityChanged(field) }
     }
 }

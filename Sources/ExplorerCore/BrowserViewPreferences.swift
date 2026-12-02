@@ -13,6 +13,8 @@ public final class BrowserViewPreferences {
         static let confirmDeletion = "browser.confirmDeletion"
         static let expandTree = "browser.expandTreeToOpenFolder"
         static let autoplayMedia = "browser.autoplayMedia"
+        static let selectNextAfterDeletion = "browser.selectNextAfterDeletion"
+        static let recordMacroTiming = "macros.recordTiming"
         static let columns = "browserView.columns"
         static let sortKey = "browserView.sortKey"
         static let sortAscending = "browserView.sortAscending"
@@ -27,6 +29,22 @@ public final class BrowserViewPreferences {
     public var confirmDeletion: Bool {
         get { boolean(forKey: Keys.confirmDeletion, fallback: true) }
         set { defaults.set(newValue, forKey: Keys.confirmDeletion) }
+    }
+
+    /// Whether deleting from the list selects the item that follows, so that pressing Delete again
+    /// deletes it too. On by default; when off, the list keeps nothing selected, and the arrows
+    /// go on from where the deleted item was.
+    public var selectNextAfterDeletion: Bool {
+        get { boolean(forKey: Keys.selectNextAfterDeletion, fallback: true) }
+        set { defaults.set(newValue, forKey: Keys.selectNextAfterDeletion) }
+    }
+
+    /// Whether a macro being recorded keeps the pauses between the keys, to play them at the same
+    /// pace. On by default; when off, the keys are kept without pauses and played one after the
+    /// other as fast as the app follows (docs/MACROS.md).
+    public var recordMacroTiming: Bool {
+        get { boolean(forKey: Keys.recordMacroTiming, fallback: true) }
+        set { defaults.set(newValue, forKey: Keys.recordMacroTiming) }
     }
 
     /// Whether a video or a sound opened in the media viewer starts playing by itself.

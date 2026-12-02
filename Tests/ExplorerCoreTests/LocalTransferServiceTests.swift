@@ -183,6 +183,24 @@ final class LocalTransferServiceTests: XCTestCase, @unchecked Sendable {
         await service.clearHistory()
     }
 
+    /// Duplicate: a file and a folder copied into their own folder keep both, numbered, and a
+    /// second duplicate takes the next number.
+    func testDuplicateInPlaceNumbersFilesAndFolders() async throws {
+        let root = try fixture(); defer { clean(root) }
+        let parent = try folder(root, "here")
+        let source = try file(parent, "note.txt", "text")
+        let box = try folder(parent, "Box")
+        _ = try file(box, "inside.txt", "in")
+        let service = LocalTransferService()
+        let first = try await copy(service, [source, box], parent)
+        XCTAssertEqual(first.map(\.lastPathComponent).sorted(), ["Box (2)", "note (2).txt"])
+        XCTAssertEqual(try text(parent.appendingPathComponent("Box (2)/inside.txt")), "in")
+        let second = try await copy(service, [source], parent)
+        XCTAssertEqual(second.map(\.lastPathComponent), ["note (3).txt"])
+        XCTAssertEqual(try text(source), "text")
+        await service.clearHistory()
+    }
+
     func testUndoRejectsEditedOutputAndOccupiedSource() async throws {
         let root = try fixture(); defer { clean(root) }
         let srcParent = try folder(root, "src"), destination = try folder(root, "destination")

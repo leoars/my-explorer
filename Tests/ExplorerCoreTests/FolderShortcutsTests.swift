@@ -222,4 +222,36 @@ struct FolderShortcutsTests {
         #expect(entries.map(\.id) == [zeta.path, gone.path, alpha.path])
         #expect(FolderShortcutGroup.entry(for: url("/"), missing: true).name == "/")
     }
+    @Test @MainActor func cloudFoldersCanBeFavoritesButNotRecents() throws {
+        let (shortcuts, defaults, suite) = try store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connection = UUID(), renamed = UUID()
+        let bucket = RemoteLocation.url(connectionID: connection)
+        let photos = RemoteLocation.url(connectionID: connection, key: "Fotos/2026")
+        let local = url("/Users/a/Projetos")
+        #expect(shortcuts.addFavorite(local))
+        #expect(shortcuts.addFavorite(photos))
+        #expect(shortcuts.addFavorite(bucket, at: 0))
+        // The same folder with or without the trailing slash is one favorite.
+        #expect(!shortcuts.addFavorite(RemoteLocation.url(connectionID: connection, key: "Fotos/2026/")))
+        #expect(shortcuts.isFavorite(RemoteLocation.url(connectionID: connection, key: "Fotos/2026/")))
+        #expect(FolderShortcuts(defaults: defaults).favorites.map(\.absoluteString) == [
+            bucket.absoluteString, URL(fileURLWithPath: "/Users/a/Projetos", isDirectory: true).absoluteString,
+            RemoteLocation.url(connectionID: connection, key: "Fotos/2026/").absoluteString
+        ])
+        // Nothing but the connection and the key is kept.
+        let stored = defaults.array(forKey: "folderShortcuts.favorites") as? [String] ?? []
+        #expect(stored.allSatisfy { !$0.contains("@") && !$0.contains("?") })
+        shortcuts.moveFavorite(photos, to: 0)
+        #expect(RemoteLocation.parse(shortcuts.favorites[0])?.key == "Fotos/2026/")
+        // A connection under another id keeps its favorites in place.
+        shortcuts.resolveAliases([connection: renamed])
+        #expect(shortcuts.favorites.compactMap { RemoteLocation.parse($0)?.connectionID } == [renamed, renamed])
+        #expect(shortcuts.isFavorite(RemoteLocation.url(connectionID: renamed, key: "Fotos/2026")))
+        shortcuts.removeFavorite(RemoteLocation.url(connectionID: renamed))
+        #expect(shortcuts.favorites.count == 2)
+        // Recent folders stay folders of this Mac.
+        shortcuts.recordVisit(photos)
+        #expect((defaults.array(forKey: "folderShortcuts.recents") as? [String] ?? []).isEmpty)
+    }
 }

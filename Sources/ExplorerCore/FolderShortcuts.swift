@@ -2,7 +2,8 @@
 import Foundation
 
 /// The folders the person keeps at hand: the favorites, in the order they chose, and the folders
-/// opened most recently, newest first. Both are paths of this Mac; which folders may be recorded
+/// opened most recently, newest first. The recent folders are paths of this Mac; a favorite may
+/// also be a cloud folder (its connection and key, never a secret). Which folders may be recorded
 /// is the application's decision (protected folders, the Trash and searches never are).
 @MainActor
 public final class FolderShortcuts {
@@ -50,7 +51,7 @@ public final class FolderShortcuts {
     // MARK: Favorites
 
     /// In the person's order.
-    public var favorites: [URL] { paths(Self.favoritesKey).map { URL(fileURLWithPath: $0, isDirectory: true) } }
+    public var favorites: [URL] { paths(Self.favoritesKey).compactMap(Self.url) }
 
     public func isFavorite(_ url: URL) -> Bool {
         guard let path = Self.path(url) else { return false }
@@ -118,7 +119,8 @@ public final class FolderShortcuts {
 
     /// Records that the folder was opened: it goes to the top of the recent folders.
     public func recordVisit(_ url: URL) {
-        guard let path = Self.path(url) else { return }
+        // Only folders of this Mac are recent folders.
+        guard url.isFileURL, let path = Self.path(url) else { return }
         let list = paths(Self.recentsKey)
         guard list.first != path else { return }
         store(Array(([path] + list.filter { $0 != path }).prefix(Self.storedRecents)), Self.recentsKey)
@@ -129,7 +131,7 @@ public final class FolderShortcuts {
     public func visibleRecents(exists: (URL) -> Bool = FolderShortcuts.folderExists) -> [URL] {
         let favorites = Set(paths(Self.favoritesKey))
         return paths(Self.recentsKey).lazy
-            .filter { !favorites.contains($0) }
+            .filter { !favorites.contains($0) && $0.hasPrefix("/") }
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
             .filter(exists)
             .prefix(recentLimit)
@@ -168,6 +170,11 @@ public final class FolderShortcuts {
     /// arrives decomposed, one typed or listed may not) and no trailing slash. Anything that is not
     /// a file URL has none.
     nonisolated static func path(_ url: URL) -> String? {
+        if let location = RemoteLocation.parse(url) {
+            // A cloud folder: its connection and key, with the trailing slash of a folder.
+            let key = location.key.isEmpty || location.key.hasSuffix("/") ? location.key : location.key + "/"
+            return RemoteLocation.url(connectionID: location.connectionID, key: key).absoluteString
+        }
         guard url.isFileURL else { return nil }
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path.precomposedStringWithCanonicalMapping
         guard path.hasPrefix("/") else { return nil }
@@ -177,7 +184,28 @@ public final class FolderShortcuts {
     private func paths(_ key: String) -> [String] {
         var seen = Set<String>()
         return (defaults.array(forKey: key) ?? []).compactMap { ($0 as? String)?.precomposedStringWithCanonicalMapping }
-            .filter { $0.hasPrefix("/") && seen.insert($0).inserted }
+            .filter { ($0.hasPrefix("/") || $0.hasPrefix(RemoteLocation.scheme + "://")) && seen.insert($0).inserted }
+    }
+
+    /// The folder a stored form names: a path of this Mac or a cloud folder.
+    nonisolated static func url(_ stored: String) -> URL? {
+        if stored.hasPrefix("/") { return URL(fileURLWithPath: stored, isDirectory: true) }
+        guard let url = URL(string: stored), RemoteLocation.parse(url) != nil else { return nil }
+        return url
+    }
+
+    /// The cloud favorites now under another connection id (a connection renamed or recreated
+    /// with an alias): kept in the same place of the list.
+    public func resolveAliases(_ aliases: [UUID: UUID]) {
+        guard !aliases.isEmpty else { return }
+        let list = paths(Self.favoritesKey)
+        let resolved = list.map { stored -> String in
+            guard let url = Self.url(stored), RemoteLocation.parse(url) != nil else { return stored }
+            return Self.path(RemoteLocation.resolvingAliases(in: url, aliases: aliases)) ?? stored
+        }
+        var seen = Set<String>()
+        let kept = resolved.filter { seen.insert($0).inserted }
+        if kept != list { store(kept, Self.favoritesKey) }
     }
 
     private func store(_ list: [String], _ key: String) {
@@ -226,6 +254,12 @@ public enum FolderShortcutGroup: String, Sendable, CaseIterable {
     /// is gone (a favorite renamed, moved or on a volume that is not there), with no date. Reads
     /// the disk for an existing folder; run it away from the main thread.
     public nonisolated static func entry(for folder: URL, missing: Bool) -> FileEntry {
+        // A cloud favorite stays a cloud folder; nothing on disk to read. Its name is its last
+        // component (the app names a connection's root after the connection).
+        if let location = RemoteLocation.parse(folder) {
+            let name = location.key.split(separator: "/").last.map(String.init) ?? ""
+            return FileEntry(url: folder, name: name, isDirectory: true, kind: "Folder")
+        }
         let url = URL(fileURLWithPath: folder.path, isDirectory: true)
         let name = url.path == "/" ? "/" : url.lastPathComponent
         let modified = missing ? nil : (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate

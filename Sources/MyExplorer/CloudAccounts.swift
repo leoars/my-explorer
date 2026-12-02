@@ -4,12 +4,13 @@ import Security
 import LocalAuthentication
 import ExplorerCore
 
-private enum CloudKeychain {
+enum CloudKeychain {
     static let service = "io.github.leoars.myexplorer.cloud"
-    static func save(_ credentials: CloudCredentials, id: UUID) throws {
+    static func save(_ credentials: CloudCredentials, id: UUID, service: String = CloudKeychain.service) throws {
         let values = ["accessKeyID": credentials.accessKeyID, "secretAccessKey": credentials.secretAccessKey,
                       "sessionToken": credentials.sessionToken, "sasToken": credentials.sasToken,
-                      "accessToken": credentials.accessToken].compactMapValues { $0 }
+                      "accessToken": credentials.accessToken, "password": credentials.password,
+                      "privateKey": credentials.privateKey].compactMapValues { $0 }
         let data = try JSONSerialization.data(withJSONObject: values)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString]
@@ -20,7 +21,7 @@ private enum CloudKeychain {
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw CloudFailure(.io) }
         } else if status != errSecSuccess { throw CloudFailure(.io) }
     }
-    static func load(id: UUID, allowInteraction: Bool = true) throws -> CloudCredentials {
+    static func load(id: UUID, allowInteraction: Bool = true, service: String = CloudKeychain.service) throws -> CloudCredentials {
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString,
             kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
@@ -38,9 +39,10 @@ private enum CloudKeychain {
             throw CloudFailure(.authenticationRequired)
         }
         return CloudCredentials(accessKeyID: values["accessKeyID"], secretAccessKey: values["secretAccessKey"],
-            sessionToken: values["sessionToken"], sasToken: values["sasToken"], accessToken: values["accessToken"])
+            sessionToken: values["sessionToken"], sasToken: values["sasToken"], accessToken: values["accessToken"],
+            password: values["password"], privateKey: values["privateKey"])
     }
-    static func remove(id: UUID) throws {
+    static func remove(id: UUID, service: String = CloudKeychain.service) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString]
         let result = SecItemDelete(query as CFDictionary)
@@ -53,6 +55,8 @@ final class CloudAccounts {
     static var shared = CloudAccounts()
     private let defaults: UserDefaults
     private let useKeychain: Bool
+    /// The Keychain service; a smoke test that uses the Keychain gives one of its own.
+    let keychainService: String
     private var memoryCredentials: [UUID: CloudCredentials] = [:]
     private(set) var connections: [CloudConnection]
     /// Old IDs are used only to restore UI navigation. They never grant cloud access.
@@ -60,8 +64,8 @@ final class CloudAccounts {
     private(set) var revision = UUID()
     var onChange: (() -> Void)?
     var clientFactory: ((CloudConnection, CloudCredentials) throws -> CloudStorageClient)?
-    init(defaults: UserDefaults = .standard, useKeychain: Bool = true) {
-        self.defaults = defaults; self.useKeychain = useKeychain
+    init(defaults: UserDefaults = .standard, useKeychain: Bool = true, keychainService: String = CloudKeychain.service) {
+        self.defaults = defaults; self.useKeychain = useKeychain; self.keychainService = keychainService
         connections = defaults.data(forKey: "cloudConnections").flatMap { try? JSONDecoder().decode([CloudConnection].self, from: $0) } ?? []
         for (key, value) in defaults.dictionary(forKey: "cloudConnectionAliases") ?? [:] {
             if let id = UUID(uuidString: key), let target = value as? String, let canonical = UUID(uuidString: target) {
@@ -73,7 +77,8 @@ final class CloudAccounts {
         guard let connection = connections.first(where: { $0.id == id }) else { throw CloudFailure(.invalidConfiguration) }
         let credentials: CloudCredentials
         if useKeychain {
-            do { credentials = try await Task.detached { try CloudKeychain.load(id: id) }.value }
+            let service = keychainService
+            do { credentials = try await Task.detached { try CloudKeychain.load(id: id, service: service) }.value }
             catch let error as CloudFailure where error.reason == .notFound { throw CloudFailure(.authenticationRequired) }
         }
         else if let stored = memoryCredentials[id] { credentials = stored }
@@ -81,8 +86,19 @@ final class CloudAccounts {
         if let clientFactory { return try clientFactory(connection, credentials) }
         return try CloudStorageClient(connection: connection, credentials: credentials)
     }
+    /// The saved credentials of a connection, read off the main thread (the Keychain may ask).
+    func credentials(for id: UUID) async throws -> CloudCredentials {
+        if useKeychain {
+            let service = keychainService
+            do { return try await Task.detached { try CloudKeychain.load(id: id, service: service) }.value }
+            catch let error as CloudFailure where error.reason == .notFound { throw CloudFailure(.authenticationRequired) }
+        }
+        guard let stored = memoryCredentials[id] else { throw CloudFailure(.authenticationRequired) }
+        return stored
+    }
+
     private func storedCredentials(_ id: UUID, allowInteraction: Bool) throws -> CloudCredentials {
-        if useKeychain { return try CloudKeychain.load(id: id, allowInteraction: allowInteraction) }
+        if useKeychain { return try CloudKeychain.load(id: id, allowInteraction: allowInteraction, service: keychainService) }
         guard let saved = memoryCredentials[id] else { throw CloudFailure(.notFound) }
         return saved
     }
@@ -102,7 +118,15 @@ final class CloudAccounts {
     /// Keep identity lookup and publication in one MainActor turn, including concurrent Connect requests.
     @discardableResult
     func save(_ connection: CloudConnection, credentials: CloudCredentials, reuseExistingS3: Bool = false) async throws -> UUID {
-        _ = try CloudStorageClient(connection: connection, credentials: credentials)
+        if connection.provider == .sftp {
+            // Checked by signing in before saving; here only that it is complete.
+            guard connection.host?.isEmpty == false, connection.username?.isEmpty == false,
+                  (credentials.password?.isEmpty == false) != (credentials.privateKey?.isEmpty == false) else {
+                throw CloudFailure(.invalidConfiguration)
+            }
+        } else {
+            _ = try CloudStorageClient(connection: connection, credentials: credentials)
+        }
         if reuseExistingS3 {
             var unavailable: Error?
             for candidate in connections where candidate.id != connection.id && Self.sameS3Destination(connection, candidate) {
@@ -115,10 +139,15 @@ final class CloudAccounts {
             if let unavailable { throw unavailable }
         }
         var updated = connections
+        if connection.provider == .sftp || connections.contains(where: { $0.id == connection.id && $0.provider == .sftp }) {
+            // Edited: the open session belongs to the old settings.
+            let id = connection.id
+            Task { await SFTPBrowsing.sessions.forget(id) }
+        }
         if let index = updated.firstIndex(where: { $0.id == connection.id }) { updated[index] = connection }
         else { updated.append(connection) }
         let data = try JSONEncoder().encode(updated)
-        if useKeychain { try CloudKeychain.save(credentials, id: connection.id) }
+        if useKeychain { try CloudKeychain.save(credentials, id: connection.id, service: keychainService) }
         else { memoryCredentials[connection.id] = credentials }
         if connectionAliases.removeValue(forKey: connection.id) != nil { persistAliases() }
         publish(updated, data: data)
@@ -174,7 +203,7 @@ final class CloudAccounts {
         let remainder = pending.filter { raw in
             guard let id = UUID(uuidString: raw), !connections.contains(where: { $0.id == id }) else { return false }
             do {
-                if useKeychain { try CloudKeychain.remove(id: id) }
+                if useKeychain { try CloudKeychain.remove(id: id, service: keychainService) }
                 memoryCredentials[id] = nil
                 return false
             } catch { return true }
@@ -184,14 +213,26 @@ final class CloudAccounts {
     }
 
     func remove(_ id: UUID) throws {
+        Task { await SFTPBrowsing.sessions.forget(id) }
         let updated = connections.filter { $0.id != id }
         let data = try JSONEncoder().encode(updated)
-        if useKeychain { try CloudKeychain.remove(id: id) }
+        if useKeychain { try CloudKeychain.remove(id: id, service: keychainService) }
         memoryCredentials[id] = nil
         connectionAliases = connectionAliases.filter { $0.key != id && $0.value != id }
         persistAliases()
         publish(updated, data: data)
     }
+    /// What may be done at a place: everything on this Mac and in the object stores; on an SFTP
+    /// server what that client can do so far.
+    func capabilities(for url: URL) -> RemoteCapabilities {
+        guard let location = RemoteLocation.parse(url) else { return .all }
+        guard let connection = connections.first(where: { $0.id == location.connectionID }) else { return [] }
+        return connection.provider == .sftp ? SFTPBrowsing.capabilities : .all
+    }
+    func allows(_ urls: [URL], _ needed: RemoteCapabilities) -> Bool {
+        urls.allSatisfy { capabilities(for: $0).isSuperset(of: needed) }
+    }
+
     func title(for url: URL) -> String {
         if let group = FolderShortcutGroup(url: url) { return group.title }
         if url.scheme == RemoteLocation.scheme && (url.host == nil || url.host == "") { return L10n.text("cloud.title") }
@@ -207,10 +248,34 @@ final class CloudAccounts {
         case .s3: base = "s3://\(connection.bucket)"
         case .azure: base = "azure://\(connection.account ?? "")/\(connection.bucket)"
         case .gcs: base = "gs://\(connection.bucket)"
+        case .sftp: return Self.sftpAddress(connection) + location.key
         }
         return base + "/" + location.key
     }
+    /// "sftp://name@server:port/start/": never a password; the key of a location follows it.
+    static func sftpAddress(_ connection: CloudConnection) -> String {
+        let host = connection.host ?? "", user = connection.username.map { $0 + "@" } ?? ""
+        let port = connection.sftpPort == 22 ? "" : ":\(connection.sftpPort)"
+        let start = (connection.startPath ?? "").split(separator: "/").joined(separator: "/")
+        return "sftp://" + user + (host.contains(":") ? "[\(host)]" : host) + port + (start.isEmpty ? "/~/" : "/" + start + "/")
+    }
+
     func resolve(_ text: String) -> URL? {
+        // sftp://name@server:port/path of a saved connection (same server, port and name): its key,
+        // when the path lies under the connection's start folder.
+        if case .sftp(let address) = ServerAddress.check(text) {
+            for connection in connections where connection.provider == .sftp && connection.host?.lowercased() == address.host &&
+                connection.sftpPort == address.port && (address.username == nil || address.username == connection.username) {
+                let start = connection.startPath ?? ""
+                if address.path == "/~" || address.path.hasPrefix("/~/") {
+                    guard start.isEmpty else { continue }
+                    let rest = address.path.dropFirst(2).split(separator: "/").joined(separator: "/")
+                    return RemoteLocation.url(connectionID: connection.id, key: rest.isEmpty ? "" : rest + "/")
+                }
+                guard !start.isEmpty, let key = SFTPPaths.key(absolute: address.path.isEmpty ? "/" : address.path, root: start, isDirectory: true) else { continue }
+                return RemoteLocation.url(connectionID: connection.id, key: key)
+            }
+        }
         for connection in connections {
             let root = address(for: RemoteLocation.url(connectionID: connection.id))
             if text == String(root.dropLast()) { return RemoteLocation.url(connectionID: connection.id) }
@@ -233,6 +298,9 @@ struct ApplicationDirectoryReader: DirectoryReading {
         }
         if let group = FolderShortcutGroup(url: url) { return try await Self.entries(of: group) }
         if url.isFileURL { return try await DirectoryReader(purpose: purpose).entries(at: url, showHidden: showHidden) }
+        if await SFTPBrowsing.isSFTP(url) {
+            return try await SFTPBrowsing.list(url, showHidden: showHidden, interactive: purpose == .foreground)
+        }
         return try await AppAutomation.files.list(url, hidden: showHidden)
     }
 
@@ -255,7 +323,13 @@ struct ApplicationDirectoryReader: DirectoryReading {
 
     private static func entries(of group: FolderShortcutGroup) async throws -> [FileEntry] {
         let (folders, missing) = await folders(of: group)
-        return try await FolderShortcutGroup.entries(for: folders, missing: missing)
+        let entries = try await FolderShortcutGroup.entries(for: folders, missing: missing)
+        // A connection's root, kept as a favorite, shows the connection's name.
+        let names = await MainActor.run { Dictionary(CloudAccounts.shared.connections.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) }
+        return entries.map { entry in
+            guard entry.name.isEmpty, let location = RemoteLocation.parse(entry.url), let name = names[location.connectionID] else { return entry }
+            return FileEntry(url: entry.url, name: name, isDirectory: true, kind: entry.kind)
+        }
     }
 }
 
