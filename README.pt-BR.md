@@ -21,13 +21,15 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Navegação
 
 - Árvore de pastas com Pasta pessoal, Área de Trabalho, Documentos, Downloads, Imagens, Música, Vídeos, Este Mac, Volumes, Armazenamento em nuvem, Buscas salvas, iPhone e iPad e Lixeira.
-- **Preferidas** e **Recentes** ocupam uma linha cada na árvore e abrem as pastas na lista, como o Acesso rápido do Windows 11. A lista pode ser ordenada por coluna ou ficar na ordem do grupo, e as preferidas são postas em ordem arrastando na lista.
+- **Favoritas** e **Recentes** ocupam uma linha cada na árvore e abrem as pastas na lista, como o Acesso rápido do Windows 11. A lista pode ser ordenada por coluna ou ficar na ordem do grupo, e as favoritas são postas em ordem arrastando na lista. Pastas da nuvem também podem ser favoritas.
+- Seção **Etiquetas** na árvore, com as cores do sistema e as etiquetas já vistas: um clique procura no Mac os itens daquela etiqueta.
 - Abas, cada uma com histórico, seleção, ordenação e filtro próprios. O botão de nova aba fica logo depois da última.
 - Várias janelas: **Arquivo › Nova janela** (⌘N) ou o menu do ícone no Dock abre outra janela na pasta da janela da frente, com abas próprias.
 - Uma barra de endereço só: mostra a trilha de pastas clicável e vira o caminho em texto quando você clica nela, com sugestões enquanto digita.
 - **Voltar**, **Avançar**, **Subir** e **Atualizar**. A lista se atualiza sozinha quando os arquivos mudam por fora.
 - **Filtrar esta pasta** pelo nome, e **Pesquisar arquivos…** por nome, extensão, conteúdo, data e etiquetas, nesta pasta ou no Mac inteiro. As buscas podem ser salvas na árvore.
 - Menus dentro da janela (My Explorer, Arquivo, Editar, Exibir, Navegar, Janela, Ajuda), além da barra de menus do macOS.
+- Pastas e arquivos arrastados para o ícone no Dock abrem numa aba. Em Opções › Geral, o “Mostrar no Finder” dos outros aplicativos pode abrir no My Explorer.
 
 ### Visualizações e classificação
 
@@ -35,6 +37,9 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Em Ícones grandes e na Galeria, fotos e vídeos aparecem com miniatura.
 - **Classificar** por nome, data de modificação, tipo ou tamanho, em ordem crescente ou decrescente.
 - Em Detalhes, arraste os cabeçalhos para mudar a ordem ou a largura das colunas.
+- **Agrupar por** nome, tipo, data de modificação, tamanho ou etiqueta, em Detalhes e nos ícones, com os grupos do Explorador do Windows 11 (Hoje, Ontem, Mais cedo nesta semana…). Os grupos recolhem com um clique, e a escolha fica guardada por pasta.
+- As cores das etiquetas do Finder aparecem ao lado do nome na lista e embaixo dos ícones.
+- **Visualização Rápida** na barra de espaço, como no Finder.
 - **Itens ocultos** e **Extensões de nomes de arquivo** no menu Exibir.
 
 ![Pasta de documentos em Detalhes, com as colunas Nome, Data de modificação, Tipo e Tamanho](docs/screenshots/details-pt-BR.png)
@@ -47,7 +52,9 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Copiar e mover com progresso, pausa e verificação. Se o nome já existir: substituir, mesclar pastas, manter ambos ou ignorar.
 - Cópias, movimentações e exclusões rodam ao mesmo tempo, como no Windows 11: uma linha para cada uma na janela de progresso, com **Pausar** e **Cancelar** próprios. Uma operação sobre itens que outra está usando espera a vez e começa sozinha.
 - **Desfazer** para até 20 cópias, movimentações e exclusões da sessão.
-- Renomear no próprio lugar com F2 ou com um segundo clique lento no nome.
+- Renomear no próprio lugar com F2 ou com um segundo clique lento no nome. Com vários itens selecionados, renomear todos de uma vez, como no Finder: substituir texto, acrescentar texto ou numerar, com prévia.
+- **Duplicar** e **Criar atalho**, que cria um atalho do Finder ao lado do item.
+- Ao arrastar, parar sobre uma pasta abre a pasta, e parar sobre outra aba passa para ela.
 - Lixeira na árvore, com **Restaurar**, **Excluir definitivamente…** e **Esvaziar Lixeira…**.
 - Depois de excluir, o item seguinte fica selecionado: basta apertar Del de novo para excluí-lo também. Dá para desligar em Opções.
 - Quando falta permissão para mover uma pasta para a Lixeira, o macOS pede a senha de administrador, como no Finder. Quando quem recusa é a privacidade do macOS (por exemplo, no iCloud Drive sem o Acesso Total ao Disco), o app explica e abre o ajuste.
@@ -55,7 +62,9 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Arrastar e soltar dentro do aplicativo, para outros aplicativos e a partir deles.
 - **Propriedades** com caminho e permissões; em um volume, capacidade total, usada e livre.
 - **Propriedades** de vários itens: quantos são, o tipo e o tamanho total, contando o que há dentro das pastas.
-- **Abrir com…**, **Compartilhar…** (inclusive por AirDrop), **Editar etiquetas do Finder…** e **Copiar caminho**.
+- **Bloqueado** e **Comentários** em Propriedades, como no Finder. Um item bloqueado pede confirmação antes de ir para a Lixeira.
+- **Abrir com**, com os aplicativos que abrem os arquivos selecionados, **Outro…** e a troca do aplicativo padrão para o tipo de arquivo.
+- **Compartilhar…** (inclusive por AirDrop), **Editar etiquetas do Finder…** e **Copiar caminho**.
 - Ações rápidas para imagens e PDFs: girar, converter em JPEG ou PNG e criar PDF.
 
 ### Macros
@@ -63,6 +72,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - **Gravar macro** grava as teclas que você aperta nas janelas do My Explorer; **Parar gravação** pede um nome. Cliques não são gravados.
 - **Executar macro** repete a macro selecionada na janela da frente. A setinha ao lado lista as macros pelo nome, para escolher, renomear ou excluir.
 - Em Opções, escolha se a macro guarda o intervalo entre as teclas ou as executa uma após a outra, o mais rápido que o app acompanha.
+- Shift+1 a Shift+0 executam as macros 1 a 10 nos itens selecionados.
 
 ### Painel de visualização e visualizador de mídia
 
@@ -89,20 +99,23 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 
 - Amazon S3: conectar um bucket, navegar, copiar entre o Mac e a nuvem, mover, criar pastas e excluir. As credenciais ficam nas Chaves do macOS.
 - Azure Blob Storage e Google Cloud Storage são experimentais.
+- Servidores SFTP, com entrada por senha ou por chave Ed25519 ou ECDSA sem senha e a chave do servidor conferida na primeira conexão: navegar, abrir, copiar e colar ou arrastar entre o Mac e o servidor, criar pastas, renomear e excluir. No servidor, a exclusão é definitiva.
 
 ### Pastas protegidas
 
 - **Proteger pasta…** guarda uma pasta em um cofre cifrado com AES-256, aberto por senha.
 - Bloqueio automático ao bloquear a sessão, ao dormir e ao sair.
+- Uma senha mestra opcional abre todas as pastas. Quem a esquecer pode criar outra e religar as pastas a ela com a senha de cada uma.
 
 ### Git
 
 - Marcas de estado nos arquivos de um repositório local e a branch na barra de status.
-- **Ver alterações** e **Ver histórico**, preparar e retirar arquivos, commit, trocar de branch, fetch, pull e push, usando o Git instalado no Mac.
+- **Ver alterações** e **Ver histórico**, preparar e retirar arquivos, commit, trocar de branch, fetch, pull e push, usando o Git instalado no Mac. As ações rodam no Terminal ou, se você preferir, dentro do próprio My Explorer (Opções › Integrações).
 
 ### Volumes e rede
 
-- Ejetar discos, **Conectar ao servidor…** por SMB e importar fotos de um iPhone ou iPad.
+- Ejetar discos, **Conectar ao servidor…** por SMB, NFS, WebDAV ou FTP (este, só para leitura) e importar fotos de um iPhone ou iPad.
+- O grupo **Rede** da árvore encontra os servidores de arquivos da rede local, e um clique conecta.
 
 ### Opções e aparência
 
@@ -132,6 +145,10 @@ Os atalhos com Ctrl funcionam como você já conhece, inclusive nos campos de te
 | Ctrl+Z | Desfazer a última operação |
 | Ctrl+A | Selecionar tudo |
 | F2 | Renomear |
+| Espaço | Visualização Rápida |
+| ⌘D | Duplicar |
+| ⌃⌘A | Criar atalho |
+| Shift+1 a Shift+0 | Executar as macros 1 a 10 |
 | Del (Fn+⌫) | Excluir a seleção |
 | Enter / Backspace | Abrir o item ou voltar |
 | Option+← / → / ↑ | Voltar, avançar ou subir |

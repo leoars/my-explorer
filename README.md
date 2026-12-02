@@ -21,13 +21,15 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### Navigation
 
 - Folder tree with Home, Desktop, Documents, Downloads, Pictures, Music, Videos, This Mac, Volumes, Cloud storage, Saved searches, iPhone and iPad, and Trash.
-- **Favorites** and **Recent** take one row each in the tree and open their folders in the list, like Quick access in Windows 11. The list can be sorted by column or kept in the group's order, and favorites are put in order by dragging them in the list.
+- **Favorites** and **Recent** take one row each in the tree and open their folders in the list, like Quick access in Windows 11. The list can be sorted by column or kept in the group's order, and favorites are put in order by dragging them in the list. Cloud folders can be favorites too.
+- A **Tags** section in the tree, with the system colours and the tags already seen: a click searches the Mac for the items with that tag.
 - Tabs, each with its own history, selection, sorting and filter. The new tab button sits right after the last tab.
 - Several windows: **File › New window** (⌘N) or the menu of the Dock icon opens another window on the folder in front, with tabs of its own.
 - A single address bar: it shows the clickable folder trail and turns into the path as text when you click it, with suggestions as you type.
 - **Back**, **Forward**, **Up** and **Refresh**. The list refreshes by itself when files change outside the app.
 - **Filter this folder** by name, and **Search Files…** by name, extension, content, date and tags, in this folder or across the whole Mac. Searches can be saved to the tree.
 - Menus inside the window (My Explorer, File, Edit, View, Navigate, Window, Help), in addition to the macOS menu bar.
+- Folders and files dragged to the Dock icon open in a tab. In Options › General, other apps' “Show in Finder” can open in My Explorer.
 
 ### Views and sorting
 
@@ -35,6 +37,9 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - In Large icons and Gallery, photos and videos appear as thumbnails.
 - **Sort** by name, date modified, type or size, in ascending or descending order.
 - In Details, drag the headers to change the order or width of the columns.
+- **Group by** name, type, date modified, size or tag, in Details and the icon views, with the groups of the Windows 11 File Explorer (Today, Yesterday, Earlier this week…). Groups collapse with a click, and the choice is kept per folder.
+- Finder tag colours appear next to the name in the list and under the icons.
+- **Quick Look** on the space bar, as in the Finder.
 - **Hidden items** and **File name extensions** in the View menu.
 
 ![Documents folder in Details, with the Name, Date modified, Type and Size columns](docs/screenshots/details-en.png)
@@ -47,7 +52,9 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - Copy and move with progress, pause and verification. If the name already exists: replace, merge folders, keep both or skip.
 - Copies, moves and deletions run at the same time, as in Windows 11: one row each in the progress window, with its own **Pause** and **Cancel**. An operation on items another one is using waits its turn and starts by itself.
 - **Undo** for up to 20 copies, moves and deletions in the session.
-- Rename in place with F2 or with a slow second click on the name.
+- Rename in place with F2 or with a slow second click on the name. With several items selected, rename them all at once, as in the Finder: replace text, add text or number them, with a preview.
+- **Duplicate** and **Make Shortcut**, which creates a Finder alias next to the item.
+- While dragging, resting on a folder opens it, and resting on another tab switches to it.
 - Trash in the tree, with **Put Back**, **Delete Permanently…** and **Empty Trash…**.
 - After a deletion the next item is selected, so pressing Del again deletes it too. This can be turned off in Options.
 - When you lack permission to move a folder to the Trash, macOS asks for the administrator password, as in the Finder. When it is macOS privacy that refuses (for example in iCloud Drive without Full Disk Access), the app says so and opens the setting instead.
@@ -55,7 +62,9 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - Drag and drop inside the app, to other apps and from them.
 - **Properties** with path and permissions; on a volume, total, used and free capacity.
 - **Properties** of several items: how many, their kind and the total size, counting what is inside the folders.
-- **Open with…**, **Share…** (including AirDrop), **Edit Finder tags…** and **Copy path**.
+- **Locked** and **Comments** in Properties, as in the Finder. A locked item asks for confirmation before going to the Trash.
+- **Open With**, with the apps that open the selected files, **Other…** and changing the default app for the file type.
+- **Share…** (including AirDrop), **Edit Finder tags…** and **Copy path**.
 - Quick actions for images and PDFs: rotate, convert to JPEG or PNG, and create a PDF.
 
 ### Macros
@@ -63,6 +72,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - **Record Macro** records the keys you press in the windows of My Explorer; **Stop Recording** asks for a name. Clicks are not recorded.
 - **Run Macro** plays the chosen macro in the window in front. The arrow next to it lists the macros by name, to choose one, rename it or delete it.
 - In Options, choose whether a macro keeps the pauses between keys or plays them one after the other, as fast as the app keeps up.
+- Shift+1 to Shift+0 run macros 1 to 10 on the selected items.
 
 ### Preview pane and media viewer
 
@@ -89,20 +99,23 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 
 - Amazon S3: connect a bucket, browse, copy between the Mac and the cloud, move, create folders and delete. Credentials are kept in the macOS Keychain.
 - Azure Blob Storage and Google Cloud Storage are experimental.
+- SFTP servers, signing in with a password or with an Ed25519 or ECDSA key without a passphrase, and the server's key checked on the first connection: browse, open, copy and paste or drag between the Mac and the server, create folders, rename and delete. On the server, deleting is final.
 
 ### Protected folders
 
 - **Protect folder…** keeps a folder in a vault encrypted with AES-256 and opened with a password.
 - Automatic locking when the session is locked, when the Mac sleeps and on quit.
+- An optional master password opens every folder. If you forget it, you can create another and bind the folders to it with each folder's own password.
 
 ### Git
 
 - State badges on the files of a local repository and the branch in the status bar.
-- **View changes** and **View history**, stage and unstage files, commit, switch branches, fetch, pull and push, using the Git installed on the Mac.
+- **View changes** and **View history**, stage and unstage files, commit, switch branches, fetch, pull and push, using the Git installed on the Mac. The actions run in Terminal or, if you prefer, inside My Explorer itself (Options › Integrations).
 
 ### Volumes and network
 
-- Eject disks, **Connect to server…** over SMB and import photos from an iPhone or iPad.
+- Eject disks, **Connect to server…** over SMB, NFS, WebDAV or FTP (read-only) and import photos from an iPhone or iPad.
+- The **Network** group in the tree finds file servers on the local network, and a click connects.
 
 ### Options and appearance
 
@@ -132,6 +145,10 @@ The Ctrl shortcuts work the way you already know, including in text fields; so d
 | Ctrl+Z | Undo the last operation |
 | Ctrl+A | Select all |
 | F2 | Rename |
+| Space | Quick Look |
+| ⌘D | Duplicate |
+| ⌃⌘A | Make Shortcut |
+| Shift+1 to Shift+0 | Run macros 1 to 10 |
 | Del (Fn+⌫) | Delete the selection |
 | Enter / Backspace | Open the item or go back |
 | Option+← / → / ↑ | Back, forward or up |

@@ -21,13 +21,15 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Navigation
 
 - Arborescence des dossiers avec Dossier personnel, Bureau, Documents, Téléchargements, Images, Musique, Vidéos, Ce Mac, Volumes, Stockage cloud, Recherches enregistrées, iPhone et iPad et Corbeille.
-- **Favoris** et **Récents** occupent chacun une ligne dans l’arborescence et ouvrent leurs dossiers dans la liste, comme l’Accès rapide de Windows 11. La liste peut être triée par colonne ou garder l’ordre du groupe, et les favoris se réordonnent en les faisant glisser dans la liste.
+- **Favoris** et **Récents** occupent chacun une ligne dans l’arborescence et ouvrent leurs dossiers dans la liste, comme l’Accès rapide de Windows 11. La liste peut être triée par colonne ou garder l’ordre du groupe, et les favoris se réordonnent en les faisant glisser dans la liste. Les dossiers cloud peuvent aussi être des favoris.
+- Une section **Tags** dans l’arborescence, avec les couleurs du système et les étiquettes déjà vues : un clic cherche sur le Mac les éléments portant cette étiquette.
 - Des onglets, chacun avec son historique, sa sélection, son tri et son filtre. Le bouton de nouvel onglet se trouve juste après le dernier.
 - Plusieurs fenêtres : **Fichier › Nouvelle fenêtre** (⌘N) ou le menu de l’icône du Dock ouvre une autre fenêtre sur le dossier de la fenêtre au premier plan, avec ses propres onglets.
 - Une seule barre d’adresse : elle affiche le fil des dossiers, cliquable, et se transforme en chemin au format texte quand vous cliquez dessus, avec des suggestions pendant la saisie.
 - **Précédent**, **Suivant**, **Dossier parent** et **Actualiser**. La liste s’actualise d’elle-même quand les fichiers changent en dehors de l’application.
 - **Filtrer ce dossier** par nom, et **Rechercher des fichiers…** par nom, extension, contenu, date et étiquettes, dans ce dossier ou sur tout le Mac. Les recherches peuvent être enregistrées dans l’arborescence.
 - Des menus dans la fenêtre (My Explorer, Fichier, Édition, Affichage, Navigation, Fenêtre, Aide), en plus de la barre des menus de macOS.
+- Les dossiers et fichiers déposés sur l’icône du Dock s’ouvrent dans un onglet. Dans Options › Général, le « Afficher dans le Finder » des autres apps peut s’ouvrir dans My Explorer.
 
 ### Affichages et tri
 
@@ -35,6 +37,9 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - En Grandes icônes et en Galerie, les photos et les vidéos s’affichent sous forme de vignettes.
 - **Trier** par nom, date de modification, type ou taille, par ordre croissant ou décroissant.
 - En Détails, faites glisser les en-têtes pour modifier l’ordre ou la largeur des colonnes.
+- **Regrouper par** nom, type, date de modification, taille ou étiquette, en Détails et dans les affichages en icônes, avec les groupes de l’Explorateur de fichiers de Windows 11 (Aujourd’hui, Hier, Plus tôt cette semaine…). Les groupes se replient d’un clic, et le choix est mémorisé pour chaque dossier.
+- Les couleurs des étiquettes du Finder apparaissent à côté du nom dans la liste et sous les icônes.
+- **Coup d’œil** avec la barre d’espace, comme dans le Finder.
 - **Éléments masqués** et **Extensions de noms de fichiers** dans le menu Affichage.
 
 ![Dossier de documents en Détails, avec les colonnes Nom, Date de modification, Type et Taille](docs/screenshots/details-fr.png)
@@ -47,7 +52,9 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Copie et déplacement avec progression, pause et vérification. Si le nom existe déjà : remplacer, fusionner les dossiers, conserver les deux ou ignorer.
 - Les copies, déplacements et suppressions s’exécutent en même temps, comme dans Windows 11 : une ligne pour chacun dans la fenêtre de progression, avec ses propres boutons **Pause** et **Annuler**. Une opération sur des éléments qu’une autre utilise attend son tour et démarre seule.
 - **Annuler** pour un maximum de 20 copies, déplacements et suppressions de la session.
-- Renommage sur place avec F2 ou par un second clic lent sur le nom.
+- Renommage sur place avec F2 ou par un second clic lent sur le nom. Avec plusieurs éléments sélectionnés, renommage de tous à la fois, comme dans le Finder : remplacer du texte, ajouter du texte ou numéroter, avec un aperçu.
+- **Dupliquer** et **Créer un raccourci**, qui crée un alias du Finder à côté de l’élément.
+- Pendant un glisser-déposer, s’arrêter sur un dossier l’ouvre, et s’arrêter sur un autre onglet bascule vers celui-ci.
 - Corbeille dans l’arborescence, avec **Remettre**, **Supprimer définitivement…** et **Vider la corbeille…**.
 - Après une suppression, l’élément suivant est sélectionné : il suffit d’appuyer de nouveau sur Del pour le supprimer aussi. Cela peut être désactivé dans les Options.
 - Quand vous n’avez pas l’autorisation de placer un dossier dans la Corbeille, macOS demande le mot de passe administrateur, comme dans le Finder. Quand c’est la confidentialité de macOS qui refuse (par exemple dans iCloud Drive sans accès complet au disque), l’app l’explique et ouvre le réglage.
@@ -55,7 +62,9 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Glisser-déposer dans l’application, vers d’autres applications et depuis celles-ci.
 - **Propriétés** avec le chemin et les autorisations ; pour un volume, capacité totale, utilisée et libre.
 - **Propriétés** de plusieurs éléments : leur nombre, leur type et la taille totale, en comptant le contenu des dossiers.
-- **Ouvrir avec…**, **Partager…** (y compris par AirDrop), **Modifier les étiquettes du Finder…** et **Copier le chemin**.
+- **Verrouillé** et **Commentaires** dans les Propriétés, comme dans le Finder. Un élément verrouillé demande une confirmation avant d’aller à la Corbeille.
+- **Ouvrir avec**, avec les apps qui ouvrent les fichiers sélectionnés, **Autre…** et le changement de l’app par défaut pour le type de fichier.
+- **Partager…** (y compris par AirDrop), **Modifier les étiquettes du Finder…** et **Copier le chemin**.
 - Actions rapides pour les images et les PDF : faire pivoter, convertir en JPEG ou PNG et créer un PDF.
 
 ### Macros
@@ -63,6 +72,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - **Enregistrer une macro** enregistre les touches que vous pressez dans les fenêtres de My Explorer ; **Arrêter l’enregistrement** demande un nom. Les clics ne sont pas enregistrés.
 - **Exécuter une macro** rejoue la macro choisie dans la fenêtre au premier plan. La flèche à côté liste les macros par nom, pour en choisir une, la renommer ou la supprimer.
 - Dans les Options, choisissez si la macro garde l’intervalle entre les touches ou les exécute l’une après l’autre, aussi vite que l’app suit.
+- Shift+1 à Shift+0 exécutent les macros 1 à 10 sur les éléments sélectionnés.
 
 ### Volet d’aperçu et visionneuse multimédia
 
@@ -89,20 +99,23 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 
 - Amazon S3 : connecter un bucket, parcourir, copier entre le Mac et le cloud, déplacer, créer des dossiers et supprimer. Les identifiants sont conservés dans Trousseaux d’accès de macOS.
 - Azure Blob Storage et Google Cloud Storage sont expérimentaux.
+- Serveurs SFTP, avec connexion par mot de passe ou par clé Ed25519 ou ECDSA sans phrase secrète, et la clé du serveur vérifiée à la première connexion : parcourir, ouvrir, copier et coller ou faire glisser entre le Mac et le serveur, créer des dossiers, renommer et supprimer. Sur le serveur, la suppression est définitive.
 
 ### Dossiers protégés
 
 - **Protéger le dossier…** place un dossier dans un coffre chiffré en AES-256, ouvert par mot de passe.
 - Verrouillage automatique au verrouillage de la session, à la mise en veille et à la fermeture de l’application.
+- Un mot de passe principal facultatif ouvre tous les dossiers. Si vous l’oubliez, vous pouvez en créer un autre et y rattacher les dossiers avec le mot de passe de chacun.
 
 ### Git
 
 - Marques d’état sur les fichiers d’un dépôt local et branche dans la barre d’état.
-- **Voir les modifications** et **Voir l’historique**, indexer et désindexer des fichiers, commit, changement de branche, fetch, pull et push, avec le Git installé sur le Mac.
+- **Voir les modifications** et **Voir l’historique**, indexer et désindexer des fichiers, commit, changement de branche, fetch, pull et push, avec le Git installé sur le Mac. Les actions s’exécutent dans Terminal ou, si vous préférez, dans My Explorer lui-même (Options › Intégrations).
 
 ### Volumes et réseau
 
-- Éjecter des disques, **Se connecter au serveur…** en SMB et importer les photos d’un iPhone ou d’un iPad.
+- Éjecter des disques, **Se connecter au serveur…** en SMB, NFS, WebDAV ou FTP (en lecture seule) et importer les photos d’un iPhone ou d’un iPad.
+- Le groupe **Réseau** de l’arborescence trouve les serveurs de fichiers du réseau local, et un clic suffit pour s’y connecter.
 
 ### Options et apparence
 
@@ -132,6 +145,10 @@ Les raccourcis avec Ctrl fonctionnent comme vous les connaissez déjà, y compri
 | Ctrl+Z | Annuler la dernière opération |
 | Ctrl+A | Tout sélectionner |
 | F2 | Renommer |
+| Espace | Coup d’œil |
+| ⌘D | Dupliquer |
+| ⌃⌘A | Créer un raccourci |
+| Shift+1 à Shift+0 | Exécuter les macros 1 à 10 |
 | Del (Fn+⌫) | Supprimer la sélection |
 | Enter / Backspace | Ouvrir l’élément ou revenir en arrière |
 | Option+← / → / ↑ | Précédent, suivant ou dossier parent |

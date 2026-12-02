@@ -21,13 +21,15 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Navigation
 
 - Ordnerbaum mit Benutzerordner, Schreibtisch, Dokumente, Downloads, Bilder, Musik, Videos, Dieser Mac, Volumes, Cloud-Speicher, Gesicherte Suchen, iPhone und iPad sowie Papierkorb.
-- **Favoriten** und **Zuletzt geöffnet** belegen im Baum je eine Zeile und öffnen ihre Ordner in der Liste, wie der Schnellzugriff in Windows 11. Die Liste lässt sich nach Spalten sortieren oder in der Reihenfolge der Gruppe lassen, und Favoriten werden durch Ziehen in der Liste geordnet.
+- **Favoriten** und **Zuletzt geöffnet** belegen im Baum je eine Zeile und öffnen ihre Ordner in der Liste, wie der Schnellzugriff in Windows 11. Die Liste lässt sich nach Spalten sortieren oder in der Reihenfolge der Gruppe lassen, und Favoriten werden durch Ziehen in der Liste geordnet. Auch Cloud-Ordner können Favoriten sein.
+- Ein Bereich **Tags** im Baum, mit den Systemfarben und den bereits gesehenen Tags: Ein Klick sucht auf dem Mac nach den Objekten mit diesem Tag.
 - Tabs, jeder mit eigenem Verlauf, eigener Auswahl, Sortierung und eigenem Filter. Die Taste für einen neuen Tab steht direkt hinter dem letzten Tab.
 - Mehrere Fenster: **Datei › Neues Fenster** (⌘N) oder das Menü des Dock-Symbols öffnet ein weiteres Fenster im Ordner des vorderen Fensters, mit eigenen Tabs.
 - Eine einzige Adressleiste: Sie zeigt den anklickbaren Ordnerpfad und wird beim Anklicken zum Pfad als Text, mit Vorschlägen während der Eingabe.
 - **Zurück**, **Vorwärts**, **Übergeordneter Ordner** und **Aktualisieren**. Die Liste aktualisiert sich von selbst, wenn sich Dateien außerhalb der App ändern.
 - **Diesen Ordner filtern** nach Namen und **Dateien suchen…** nach Name, Erweiterung, Inhalt, Datum und Tags, in diesem Ordner oder auf dem gesamten Mac. Suchen lassen sich im Baum sichern.
 - Menüs im Fenster (My Explorer, Datei, Bearbeiten, Ansicht, Navigation, Fenster, Hilfe), zusätzlich zur Menüleiste von macOS.
+- Auf das Dock-Symbol gezogene Ordner und Dateien öffnen sich in einem Tab. Unter Optionen › Allgemein lässt sich „Im Finder zeigen“ anderer Apps in My Explorer öffnen.
 
 ### Ansichten und Sortierung
 
@@ -35,6 +37,9 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - In „Große Symbole“ und in der Galerie erscheinen Fotos und Videos als Miniaturen.
 - **Sortieren** nach Name, Änderungsdatum, Typ oder Größe, aufsteigend oder absteigend.
 - In „Details“ änderst du durch Ziehen der Spaltenköpfe die Reihenfolge oder die Breite der Spalten.
+- **Gruppieren nach** Name, Typ, Änderungsdatum, Größe oder Tag, in „Details“ und in den Symbolansichten, mit den Gruppen des Datei-Explorers von Windows 11 (Heute, Gestern, Anfang dieser Woche…). Gruppen lassen sich mit einem Klick zuklappen, und die Wahl wird pro Ordner gespeichert.
+- Die Farben der Finder-Tags erscheinen neben dem Namen in der Liste und unter den Symbolen.
+- **Übersicht** mit der Leertaste, wie im Finder.
 - **Ausgeblendete Elemente** und **Dateinamenerweiterungen** im Menü „Ansicht“.
 
 ![Dokumentenordner in der Ansicht „Details“ mit den Spalten Name, Änderungsdatum, Typ und Größe](docs/screenshots/details-de.png)
@@ -47,7 +52,9 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Kopieren und Bewegen mit Fortschritt, Pause und Überprüfung. Wenn der Name bereits vorhanden ist: ersetzen, Ordner zusammenführen, beide behalten oder überspringen.
 - Kopier-, Verschiebe- und Löschvorgänge laufen gleichzeitig, wie in Windows 11: je eine Zeile im Fortschrittsfenster, mit eigenem **Anhalten** und **Abbrechen**. Ein Vorgang an Objekten, die ein anderer gerade verwendet, wartet und startet von selbst.
 - **Rückgängig** für bis zu 20 Kopier-, Verschiebe- und Löschvorgänge der Sitzung.
-- Umbenennen an Ort und Stelle mit F2 oder mit einem langsamen zweiten Klick auf den Namen.
+- Umbenennen an Ort und Stelle mit F2 oder mit einem langsamen zweiten Klick auf den Namen. Sind mehrere Objekte ausgewählt, benennst du alle auf einmal um, wie im Finder: Text ersetzen, Text hinzufügen oder nummerieren, mit Vorschau.
+- **Duplizieren** und **Verknüpfung erstellen**, das neben dem Objekt einen Finder-Alias anlegt.
+- Beim Ziehen öffnet kurzes Verweilen auf einem Ordner diesen, und Verweilen auf einem anderen Tab wechselt zu ihm.
 - Papierkorb im Baum, mit **Zurücklegen**, **Endgültig löschen…** und **Papierkorb entleeren…**.
 - Nach dem Löschen ist das nächste Objekt ausgewählt: erneutes Drücken von Del löscht auch dieses. Das lässt sich in den Optionen abschalten.
 - Fehlt die Berechtigung, einen Ordner in den Papierkorb zu legen, fragt macOS nach dem Administratorpasswort, wie im Finder. Verweigert der Datenschutz von macOS (etwa in iCloud Drive ohne Festplattenvollzugriff), erklärt die App das und öffnet die Einstellung.
@@ -55,7 +62,9 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Drag & Drop innerhalb der App, in andere Apps und aus ihnen heraus.
 - **Eigenschaften** mit Pfad und Zugriffsrechten; bei einem Volume gesamte, belegte und freie Kapazität.
 - **Eigenschaften** mehrerer Objekte: Anzahl, Art und Gesamtgröße, einschließlich des Ordnerinhalts.
-- **Öffnen mit…**, **Teilen…** (auch per AirDrop), **Finder-Tags bearbeiten…** und **Pfad kopieren**.
+- **Geschützt** und **Kommentare** in den Eigenschaften, wie im Finder. Ein geschütztes Objekt fragt nach einer Bestätigung, bevor es in den Papierkorb kommt.
+- **Öffnen mit**, mit den Apps, die die ausgewählten Dateien öffnen, **Andere …** und dem Wechsel der Standard-App für den Dateityp.
+- **Teilen…** (auch per AirDrop), **Finder-Tags bearbeiten…** und **Pfad kopieren**.
 - Schnellaktionen für Bilder und PDFs: drehen, in JPEG oder PNG konvertieren und PDF erstellen.
 
 ### Makros
@@ -63,6 +72,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - **Makro aufzeichnen** zeichnet die Tasten auf, die Sie in den Fenstern von My Explorer drücken; **Aufzeichnung beenden** fragt nach einem Namen. Klicks werden nicht aufgezeichnet.
 - **Makro ausführen** wiederholt das ausgewählte Makro im vorderen Fenster. Der Pfeil daneben listet die Makros nach Namen, um eines auszuwählen, umzubenennen oder zu löschen.
 - In den Optionen wählen Sie, ob ein Makro die Pausen zwischen den Tasten behält oder die Tasten nacheinander ausführt, so schnell die App folgen kann.
+- Shift+1 bis Shift+0 führen die Makros 1 bis 10 für die ausgewählten Objekte aus.
 
 ### Vorschaubereich und Medienbetrachter
 
@@ -89,20 +99,23 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 
 - Amazon S3: einen Bucket verbinden, durchsuchen, zwischen Mac und Cloud kopieren, bewegen, Ordner anlegen und löschen. Die Zugangsdaten liegen im Schlüsselbund von macOS.
 - Azure Blob Storage und Google Cloud Storage sind experimentell.
+- SFTP-Server, mit Anmeldung per Passwort oder per Ed25519- oder ECDSA-Schlüssel ohne Passphrase, wobei der Schlüssel des Servers bei der ersten Verbindung geprüft wird: durchsuchen, öffnen, zwischen Mac und Server kopieren und einsetzen oder ziehen, Ordner anlegen, umbenennen und löschen. Auf dem Server ist das Löschen endgültig.
 
 ### Geschützte Ordner
 
 - **Ordner schützen…** legt einen Ordner in einem mit AES-256 verschlüsselten Tresor ab, der sich mit einem Passwort öffnen lässt.
 - Automatische Sperre beim Sperren der Sitzung, beim Ruhezustand und beim Beenden.
+- Ein optionales Masterpasswort öffnet alle Ordner. Wenn du es vergisst, kannst du ein neues anlegen und die Ordner mit ihrem jeweiligen Passwort daran binden.
 
 ### Git
 
 - Statusmarkierungen an den Dateien eines lokalen Repositorys und der Branch in der Statusleiste.
-- **Änderungen anzeigen** und **Verlauf anzeigen**, Dateien zum Commit vormerken und wieder zurücknehmen, Commit, Branch wechseln, Fetch, Pull und Push, mit dem auf dem Mac installierten Git.
+- **Änderungen anzeigen** und **Verlauf anzeigen**, Dateien zum Commit vormerken und wieder zurücknehmen, Commit, Branch wechseln, Fetch, Pull und Push, mit dem auf dem Mac installierten Git. Die Aktionen laufen im Terminal oder, wenn du möchtest, direkt in My Explorer (Optionen › Integrationen).
 
 ### Volumes und Netzwerk
 
-- Datenträger auswerfen, **Mit Server verbinden…** über SMB und Fotos von einem iPhone oder iPad importieren.
+- Datenträger auswerfen, **Mit Server verbinden…** über SMB, NFS, WebDAV oder FTP (nur lesend) und Fotos von einem iPhone oder iPad importieren.
+- Die Gruppe **Netzwerk** im Baum findet die Dateiserver im lokalen Netzwerk, und ein Klick verbindet.
 
 ### Optionen und Erscheinungsbild
 
@@ -132,6 +145,10 @@ Die Kurzbefehle mit Strg funktionieren so, wie du sie bereits kennst, auch in Te
 | Strg+Z | Letzten Vorgang rückgängig machen |
 | Strg+A | Alles auswählen |
 | F2 | Umbenennen |
+| Leertaste | Übersicht |
+| ⌘D | Duplizieren |
+| ⌃⌘A | Verknüpfung erstellen |
+| Shift+1 bis Shift+0 | Makros 1 bis 10 ausführen |
 | Del (Fn+⌫) | Auswahl löschen |
 | Enter / Backspace | Objekt öffnen oder zurückgehen |
 | Option+← / → / ↑ | Zurück, vorwärts oder zum übergeordneten Ordner |

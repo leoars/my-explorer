@@ -21,13 +21,15 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Navegación
 
 - Árbol de carpetas con Carpeta personal, Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos, Este Mac, Volúmenes, Almacenamiento en la nube, Búsquedas guardadas, iPhone y iPad y Papelera.
-- **Favoritas** y **Recientes** ocupan una fila cada una en el árbol y abren sus carpetas en la lista, como el Acceso rápido de Windows 11. La lista se puede ordenar por columna o dejar en el orden del grupo, y las favoritas se ordenan arrastrándolas en la lista.
+- **Favoritas** y **Recientes** ocupan una fila cada una en el árbol y abren sus carpetas en la lista, como el Acceso rápido de Windows 11. La lista se puede ordenar por columna o dejar en el orden del grupo, y las favoritas se ordenan arrastrándolas en la lista. Las carpetas de la nube también pueden ser favoritas.
+- Sección **Etiquetas** en el árbol, con los colores del sistema y las etiquetas ya vistas: un clic busca en el Mac los elementos con esa etiqueta.
 - Pestañas, cada una con su propio historial, selección, orden y filtro. El botón de nueva pestaña queda justo después de la última.
 - Varias ventanas: **Archivo › Nueva ventana** (⌘N) o el menú del icono en el Dock abre otra ventana en la carpeta de la ventana del frente, con sus propias pestañas.
 - Una sola barra de direcciones: muestra la ruta de carpetas en la que puedes hacer clic y se convierte en la ruta en texto cuando haces clic en ella, con sugerencias mientras escribes.
 - **Atrás**, **Adelante**, **Subir** y **Actualizar**. La lista se actualiza sola cuando los archivos cambian desde fuera.
 - **Filtrar esta carpeta** por nombre y **Buscar archivos…** por nombre, extensión, contenido, fecha y etiquetas, en esta carpeta o en todo el Mac. Las búsquedas se pueden guardar en el árbol.
 - Menús dentro de la ventana (My Explorer, Archivo, Editar, Ver, Navegar, Ventana, Ayuda), además de la barra de menús de macOS.
+- Las carpetas y los archivos arrastrados al icono en el Dock se abren en una pestaña. En Opciones › General, el “Mostrar en Finder” de otras apps puede abrirse en My Explorer.
 
 ### Vistas y ordenación
 
@@ -35,6 +37,9 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - En Iconos grandes y en Galería, las fotos y los vídeos aparecen con miniatura.
 - **Ordenar** por nombre, fecha de modificación, tipo o tamaño, en orden ascendente o descendente.
 - En Detalles, arrastra las cabeceras para cambiar el orden o el ancho de las columnas.
+- **Agrupar por** nombre, tipo, fecha de modificación, tamaño o etiqueta, en Detalles y en las vistas de iconos, con los grupos del Explorador de archivos de Windows 11 (Hoy, Ayer, Antes en esta semana…). Los grupos se contraen con un clic, y la elección se guarda por carpeta.
+- Los colores de las etiquetas del Finder aparecen junto al nombre en la lista y debajo de los iconos.
+- **Vista rápida** con la barra espaciadora, como en el Finder.
 - **Elementos ocultos** y **Extensiones de nombre de archivo** en el menú Ver.
 
 ![Carpeta de documentos en Detalles, con las columnas Nombre, Fecha de modificación, Tipo y Tamaño](docs/screenshots/details-es.png)
@@ -47,7 +52,9 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Copiar y mover con progreso, pausa y verificación. Si el nombre ya existe: reemplazar, combinar carpetas, conservar ambos u omitir.
 - Las copias, los traslados y las eliminaciones se ejecutan a la vez, como en Windows 11: una fila para cada uno en la ventana de progreso, con su propio **Pausar** y **Cancelar**. Una operación sobre elementos que otra está usando espera su turno y empieza sola.
 - **Deshacer** para hasta 20 copias, traslados y eliminaciones de la sesión.
-- Cambiar el nombre en el propio lugar con F2 o con un segundo clic lento sobre el nombre.
+- Cambiar el nombre en el propio lugar con F2 o con un segundo clic lento sobre el nombre. Con varios elementos seleccionados, cambiar el nombre de todos a la vez, como en el Finder: reemplazar texto, añadir texto o numerarlos, con vista previa.
+- **Duplicar** y **Crear acceso directo**, que crea un alias del Finder junto al elemento.
+- Al arrastrar, detenerse sobre una carpeta la abre, y detenerse sobre otra pestaña pasa a ella.
 - Papelera en el árbol, con **Restaurar**, **Eliminar definitivamente…** y **Vaciar papelera…**.
 - Después de eliminar, queda seleccionado el elemento siguiente: basta con volver a pulsar Del para eliminarlo también. Se puede desactivar en Opciones.
 - Cuando falta permiso para mover una carpeta a la Papelera, macOS pide la contraseña de administrador, como en el Finder. Cuando quien lo impide es la privacidad de macOS (por ejemplo, en iCloud Drive sin acceso total al disco), la app lo explica y abre el ajuste.
@@ -55,7 +62,9 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Arrastrar y soltar dentro de la aplicación, hacia otras aplicaciones y desde ellas.
 - **Propiedades** con ruta y permisos; en un volumen, capacidad total, usada y libre.
 - **Propiedades** de varios elementos: cuántos son, su tipo y el tamaño total, contando lo que hay dentro de las carpetas.
-- **Abrir con…**, **Compartir…** (también por AirDrop), **Editar etiquetas del Finder…** y **Copiar ruta**.
+- **Bloqueado** y **Comentarios** en Propiedades, como en el Finder. Un elemento bloqueado pide confirmación antes de ir a la Papelera.
+- **Abrir con**, con las apps que abren los archivos seleccionados, **Otra…** y el cambio de la app predeterminada para el tipo de archivo.
+- **Compartir…** (también por AirDrop), **Editar etiquetas del Finder…** y **Copiar ruta**.
 - Acciones rápidas para imágenes y PDF: girar, convertir a JPEG o PNG y crear un PDF.
 
 ### Macros
@@ -63,6 +72,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - **Grabar macro** graba las teclas que pulsas en las ventanas de My Explorer; **Detener grabación** pide un nombre. Los clics no se graban.
 - **Ejecutar macro** repite la macro seleccionada en la ventana del frente. La flecha de al lado lista las macros por nombre, para elegir una, cambiarle el nombre o eliminarla.
 - En Opciones, elige si la macro guarda el intervalo entre las teclas o las ejecuta una tras otra, tan rápido como la app pueda seguir.
+- Shift+1 a Shift+0 ejecutan las macros 1 a 10 en los elementos seleccionados.
 
 ### Panel de vista previa y visor multimedia
 
@@ -89,20 +99,23 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 
 - Amazon S3: conectar un bucket, navegar, copiar entre el Mac y la nube, mover, crear carpetas y eliminar. Las credenciales se guardan en Llaveros de macOS.
 - Azure Blob Storage y Google Cloud Storage son experimentales.
+- Servidores SFTP, con inicio de sesión por contraseña o por clave Ed25519 o ECDSA sin frase de contraseña, y la clave del servidor comprobada en la primera conexión: navegar, abrir, copiar y pegar o arrastrar entre el Mac y el servidor, crear carpetas, cambiar el nombre y eliminar. En el servidor, la eliminación es definitiva.
 
 ### Carpetas protegidas
 
 - **Proteger carpeta…** guarda una carpeta en una bóveda cifrada con AES-256 que se abre con contraseña.
 - Bloqueo automático al bloquear la sesión, al entrar en reposo y al salir.
+- Una contraseña maestra opcional abre todas las carpetas. Si la olvidas, puedes crear otra y vincular las carpetas a ella con la contraseña de cada una.
 
 ### Git
 
 - Marcas de estado en los archivos de un repositorio local y la rama en la barra de estado.
-- **Ver cambios** y **Ver historial**, preparar y retirar archivos, commit, cambiar de rama, fetch, pull y push, con el Git instalado en el Mac.
+- **Ver cambios** y **Ver historial**, preparar y retirar archivos, commit, cambiar de rama, fetch, pull y push, con el Git instalado en el Mac. Las acciones se ejecutan en Terminal o, si lo prefieres, dentro del propio My Explorer (Opciones › Integraciones).
 
 ### Volúmenes y red
 
-- Expulsar discos, **Conectar al servidor…** por SMB e importar fotos de un iPhone o iPad.
+- Expulsar discos, **Conectar al servidor…** por SMB, NFS, WebDAV o FTP (solo lectura) e importar fotos de un iPhone o iPad.
+- El grupo **Red** del árbol encuentra los servidores de archivos de la red local, y un clic conecta.
 
 ### Opciones y apariencia
 
@@ -132,6 +145,10 @@ Los atajos con Ctrl funcionan como ya los conoces, también en los campos de tex
 | Ctrl+Z | Deshacer la última operación |
 | Ctrl+A | Seleccionar todo |
 | F2 | Cambiar nombre |
+| Espacio | Vista rápida |
+| ⌘D | Duplicar |
+| ⌃⌘A | Crear acceso directo |
+| Shift+1 a Shift+0 | Ejecutar las macros 1 a 10 |
 | Del (Fn+⌫) | Eliminar la selección |
 | Enter / Backspace | Abrir el elemento o volver atrás |
 | Option+← / → / ↑ | Atrás, adelante o subir |
