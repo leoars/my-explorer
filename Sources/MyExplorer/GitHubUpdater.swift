@@ -46,13 +46,15 @@ final class GitHubUpdater {
     var canCheckNow: Bool { status != "updates.checking" && progress == nil }
     var enabled: Bool { preferences.enabled }
 
-    init(defaults: UserDefaults = .standard, app: URL = Bundle.main.bundleURL) {
+    /// `protocols`: the graphical tests answer for GitHub, so that no test goes to the network.
+    init(defaults: UserDefaults = .standard, app: URL = Bundle.main.bundleURL, protocols: [AnyClass]? = nil) {
         preferences = UpdateCheckPreferences(defaults: defaults)
         self.app = app
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 600
+        if let protocols { config.protocolClasses = protocols }
         session = URLSession(configuration: config, delegate: UpdateRedirects(), delegateQueue: nil)
     }
     func start() {
@@ -61,12 +63,28 @@ final class GitHubUpdater {
         check(manualWindow: nil)
     }
 
-    func checkNow(from window: NSWindow) {
+    /// `announcing`: the result is said in a message over the window even when there is nothing to
+    /// install or the check failed (the menu command; the Options show the status in their own line).
+    func checkNow(from window: NSWindow, announcing: Bool = false) {
         guard canCheckNow else { return }
-        check(manualWindow: window)
+        check(manualWindow: window, announcing: announcing)
     }
 
-    private func check(manualWindow: NSWindow?) {
+    /// For the graphical tests: the message that said the result of a check asked from the menu.
+    private(set) weak var announcement: NSAlert?
+    private func announce(_ key: String, over window: NSWindow?) {
+        guard let window, window.isVisible else { return }
+        let alert = NSAlert()
+        alert.alertStyle = key == "updates.current" ? .informational : .warning
+        alert.messageText = L10n.text(key)
+        if let build = try? UpdateInstaller.build(app) {
+            alert.informativeText = L10n.format("updates.installed", Self.label(version: Self.installedVersion(app), build: build))
+        }
+        announcement = alert
+        alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
+    private func check(manualWindow: NSWindow?, announcing: Bool = false) {
         let minimumBuild = manualWindow == nil ? preferences.skippedBuild : 0
         status = "updates.checking"
         task = Task {
@@ -74,7 +92,11 @@ final class GitHubUpdater {
                 try Task.checkCancellation()
                 let candidate = try await newest(after: minimumBuild)
                 try Task.checkCancellation()
-                guard let candidate else { status = "updates.current"; return }
+                guard let candidate else {
+                    status = "updates.current"
+                    if announcing { announce(status, over: manualWindow) }
+                    return
+                }
                 guard let owner = manualWindow ?? DialogPlacement.explorerWindow, owner.isVisible else {
                     status = "updates.idle"
                     return
@@ -127,6 +149,7 @@ final class GitHubUpdater {
                 dismissProgress()
                 status = (error as? UpdateError) == .access ? "updates.access" : "updates.failed"
                 if wasUpdating { reportFailure() }
+                else if announcing { announce(status, over: manualWindow) }
             }
         }
     }

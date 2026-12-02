@@ -861,7 +861,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     #if !APP_STORE
     @objc private func checkForUpdates(_ sender: Any?) {
         guard let window = controller?.window else { return }
-        updater?.checkNow(from: window)
+        updater?.checkNow(from: window, announcing: true)
     }
     #endif
 
@@ -1224,7 +1224,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 if arguments.contains("--dialogs-smoke") {
                     try await testDialogPlacement(browser: controller)
-                    print("SMOKE PASS: dialogs centered on the Explorer window")
+                    try await testUpdateCheckAnnouncement(browser: controller)
+                    print("SMOKE PASS: dialogs centered on the Explorer window; Check for Updates from the menu says when there is nothing to install and when the check fails")
                     NSApp.terminate(nil)
                     return
                 }
@@ -4282,6 +4283,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let expectedY = min(visible.maxY - dialog.frame.height, max(main.frame.midY - dialog.frame.height / 2, visible.minY))
         guard abs(dialog.frame.minX - expectedX) <= 2, abs(dialog.frame.minY - expectedY) <= 2 else {
             throw SmokeFailure.failed("\(name) origin \(dialog.frame.origin), expected \(expectedX), \(expectedY)")
+        }
+    }
+
+    /// Check for Updates from the menu always answers: with nothing newer, or with GitHub out of
+    /// reach, a message over the window says so (the Options show it in their own line, silently).
+    private func testUpdateCheckAnnouncement(browser: ExplorerWindowController) async throws {
+        guard let window = browser.window else { throw SmokeFailure.failed("No window for the update check") }
+        let suite = "MyExplorer.UpdateSmoke.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SmokeFailure.failed("No defaults for the update check") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (code, key, quiet) in [(200, "updates.current", false), (500, "updates.failed", false), (403, "updates.access", false), (200, "updates.current", true)] {
+            SmokeGitHubReleases.status = code
+            let updater = GitHubUpdater(defaults: defaults, protocols: [SmokeGitHubReleases.self])
+            updater.checkNow(from: window, announcing: !quiet)
+            try await waitForCondition("update check \(code) answered") { updater.status == key }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            if quiet {
+                guard window.attachedSheet == nil, updater.announcement == nil else { throw SmokeFailure.failed("The Options' check showed a message") }
+                continue
+            }
+            guard let alert = updater.announcement, let sheet = window.attachedSheet, sheet === alert.window,
+                  alert.messageText == L10n.text(key), alert.informativeText.contains(String(try UpdateInstaller.build(Bundle.main.bundleURL))) else {
+                throw SmokeFailure.failed("Update check \(code) said nothing: \(updater.status)")
+            }
+            window.endSheet(sheet)
+            try await waitForCondition("update message closed") { window.attachedSheet == nil }
         }
     }
 
@@ -8181,6 +8208,20 @@ private final class SmokeDraggingInfo: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
                                 searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
                                 using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+/// Answers for the list of releases of GitHub: no release, with the status the test sets.
+final class SmokeGitHubReleases: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var status = 200
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "api.github.com" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("[]".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 
 /// What the app answered for a promised file.
