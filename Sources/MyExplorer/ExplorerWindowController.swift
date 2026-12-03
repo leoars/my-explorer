@@ -2864,7 +2864,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         case #selector(newFileFromTemplate):
             return (menuItem.menu === table.menu || menuItem.menu?.supermenu === table.menu || acceptsFileListCommands || fromToolbar(menuItem))
                 && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFile(in: session.history.current.url)
-        case #selector(newFolder): return (menuItem.menu === table.menu || acceptsFileListCommands || fromToolbar(menuItem)) && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFolder(in: session.history.current.url)
+        case #selector(newFolder): return (menuItem.menu?.supermenu === table.menu || acceptsFileListCommands || fromToolbar(menuItem)) && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFolder(in: session.history.current.url)
         case #selector(extractFile): return local && entries.count == 1 && !entries[0].isDirectory && entries[0].url.pathExtension.lowercased() == "zip"
         case #selector(properties): return !entries.isEmpty && !session.blocksInteraction
         case #selector(openSelected): return entries.count == 1 && !session.blocksInteraction
@@ -2900,8 +2900,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func rebuildContextMenu(_ menu: NSMenu, entries: [FileEntry]) {
         contextEntries = entries
         menu.removeAllItems()
-        func item(_ key: String, _ action: Selector, _ symbol: String) {
-            let entry = menu.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: "")
+        func item(_ key: String, _ action: Selector, _ symbol: String, to destination: NSMenu = menu) {
+            let entry = destination.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: "")
             entry.target = self
             entry.image = ExplorerStyle.symbol(symbol, description: entry.title)
         }
@@ -2975,15 +2975,15 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             menu.addItem(.separator())
             item("command.properties", #selector(properties), "info.circle")
         } else {
-            item("command.new_folder", #selector(newFolder), "folder.badge.plus")
+            let submenu = NSMenu(title: L10n.text("command.new"))
+            item("kind.folder", #selector(newFolder), "folder.badge.plus", to: submenu)
             if session.history.current.url.isFileURL {
-                let submenu = NSMenu(title: L10n.text("command.new"))
                 addNewFileItems(to: submenu)
-                let new = menu.addItem(withTitle: L10n.text("command.new"), action: nil, keyEquivalent: "")
-                new.identifier = NSUserInterfaceItemIdentifier("explorer.context.new")
-                new.image = ExplorerStyle.symbol("doc.badge.plus", description: new.title)
-                new.submenu = submenu
             }
+            let new = menu.addItem(withTitle: submenu.title, action: nil, keyEquivalent: "")
+            new.identifier = NSUserInterfaceItemIdentifier("explorer.context.new")
+            new.image = ExplorerStyle.symbol("doc.badge.plus", description: new.title)
+            new.submenu = submenu
             item("command.paste_files", #selector(pasteFiles), "doc.on.clipboard")
             item("command.undo_files", #selector(undoFileOperation), "arrow.uturn.backward")
             menu.addItem(.separator())

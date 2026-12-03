@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             sessionPreferences = SessionPreferences(defaults: UserDefaults(suiteName: name)!)
             FileCommands.shared.interruptionStore = OperationInterruptionStore(defaults: UserDefaults(suiteName: name)!)
             ExplorerStyle.browserPreferences = BrowserViewPreferences(defaults: UserDefaults(suiteName: name)!)
+            ExplorerStyle.browserPreferences.expandTreeToOpenFolder = false
             ExplorerStyle.folderViewModes = FolderViewModes(defaults: UserDefaults(suiteName: name)!)
             ExplorerStyle.folderGroupings = FolderGroupings(defaults: UserDefaults(suiteName: name)!)
             SystemVolumeController.defaults = UserDefaults(suiteName: name)!
@@ -2753,18 +2754,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             browser.navigate(.visit(url))
             try await waitForListing(browser)
             browser.rebuildContextMenu(menu, entries: [])
-            guard let item = menu.item(withTitle: L10n.text("command.new_folder")), let action = item.action,
-                  browser.validateMenuItem(item) == enabled else { throw SmokeFailure.failed("Incorrect New Folder availability") }
-            // New › Text file, PNG image...: only in a folder of this Mac.
-            let newFiles = menu.items.first { $0.identifier?.rawValue == "explorer.context.new" }
-            guard (newFiles != nil) == url.isFileURL,
-                  newFiles?.submenu?.items.allSatisfy({ browser.validateMenuItem($0) }) ?? true,
-                  newFiles?.submenu?.items.count ?? NewFileTemplate.allCases.count == NewFileTemplate.allCases.count else {
+            guard let submenu = menu.item(withTitle: L10n.text("command.new"))?.submenu,
+                  let item = submenu.items.first, item.title == L10n.text("kind.folder"),
+                  let action = item.action, action == #selector(ExplorerWindowController.newFolder(_:)),
+                  menu.items.allSatisfy({ $0.action != action }),
+                  browser.validateMenuItem(item) == enabled else { throw SmokeFailure.failed("Incorrect New › Folder item") }
+            let files = submenu.items.dropFirst()
+            guard files.count == (url.isFileURL ? NewFileTemplate.allCases.count : 0),
+                  files.allSatisfy({ browser.validateMenuItem($0) }) else {
                 throw SmokeFailure.failed("Incorrect New file submenu for \(url)")
             }
             if enabled && url.isFileURL {
                 try await testLocalNewFolder(in: url, browser: browser, action: action, item: item)
-                try await testLocalNewFiles(in: url, browser: browser, submenu: newFiles!.submenu!)
+                try await testLocalNewFiles(in: url, browser: browser, submenu: submenu)
             } else if enabled {
                 NSApp.sendAction(action, to: item.target, from: item)
                 try await waitForCondition("folder name prompt") { window.attachedSheet != nil }
@@ -5925,10 +5927,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             throw SmokeFailure.failed("Place not protected in the favorites group")
         }
         browser.rebuildContextMenu(listMenu, entries: [])
-        for title in ["command.new_folder", "command.paste_files"] {
-            guard let item = listMenu.item(withTitle: L10n.text(title)), !browser.validateMenuItem(item) else {
-                throw SmokeFailure.failed("\(title) enabled in the favorites group")
-            }
+        guard let folder = listMenu.item(withTitle: L10n.text("command.new"))?.submenu?.item(withTitle: L10n.text("kind.folder")),
+              let paste = listMenu.item(withTitle: L10n.text("command.paste_files")),
+              !browser.validateMenuItem(folder), !browser.validateMenuItem(paste) else {
+            throw SmokeFailure.failed("Incorrect folder or paste command in the favorites group")
         }
         // Removing a favorite from the list's menu takes it out of the list at once.
         browser.rebuildContextMenu(listMenu, entries: [browser.visibleEntries[1]])
@@ -6016,6 +6018,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard outline.row(forItem: tree.recentsRoot) >= 0 else { throw SmokeFailure.failed("Recent group not shown again") }
         shortcuts.clearRecents()
         guard outline.row(forItem: tree.recentsRoot) < 0, shortcuts.visibleRecents().isEmpty else { throw SmokeFailure.failed("Recent folders not cleared") }
+
+        guard let home = outline.item(atRow: 0) as? FolderNode,
+              let direct = (0..<outline.numberOfRows).compactMap({ outline.item(atRow: $0) as? FolderNode })
+                .first(where: { same($0.url, downloads) }) else { throw SmokeFailure.failed("Missing Downloads shortcut") }
+        outline.expandItem(home)
+        try await waitForCondition("Downloads visible under Home") {
+            home.children?.contains { same($0.url, downloads) && outline.row(forItem: $0) >= 0 } == true
+        }
+        guard let nested = home.children?.first(where: { same($0.url, downloads) }) else { throw SmokeFailure.failed("Missing nested Downloads") }
+        for expand in [true, false] {
+            ExplorerStyle.browserPreferences.expandTreeToOpenFolder = expand
+            for node in [nested, direct] {
+                outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: node)), byExtendingSelection: false)
+                try await waitForCondition("Downloads opened") { same(browser.session.history.current.url, downloads) && !browser.session.isLoading }
+                browser.syncTreeToOpenFolder()
+                guard outline.item(atRow: outline.selectedRow) as? FolderNode === node else {
+                    throw SmokeFailure.failed("Downloads selection moved to its mirror")
+                }
+            }
+        }
     }
 
     private func testInlineRename(root: URL, browser: ExplorerWindowController) async throws {

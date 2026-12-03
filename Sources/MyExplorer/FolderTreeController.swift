@@ -624,9 +624,14 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// Follows the folder open in the list: selects it and, when the option is on, first opens the
     /// branches that lead to it.
     func show(_ url: URL) {
-        // The graphical tests drive the tree by hand and expect it to stay as they left it.
-        if ExplorerStyle.browserPreferences.expandTreeToOpenFolder, url.isFileURL,
-           !ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+        // A folder can appear in several branches. Keep the selected occurrence when it
+        // already represents the open folder.
+        if let selected = outline.item(atRow: outline.selectedRow) as? FolderNode,
+           selected.url.explorerIdentity == url.explorerIdentity {
+            revealTarget = nil
+            return
+        }
+        if ExplorerStyle.browserPreferences.expandTreeToOpenFolder, url.isFileURL {
             revealTarget = url
             continueReveal()
         } else {
@@ -1035,6 +1040,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     func outlineViewSelectionDidChange(_ notification: Notification) {
         onSelectionChange?(selecting)
         guard !selecting, let node = outline.item(atRow: outline.selectedRow) as? FolderNode else { return }
+        revealTarget = nil
         if node === trashRoot {
             selecting = true; outline.deselectAll(nil); selecting = false
             onShowTrash?()
