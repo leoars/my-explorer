@@ -95,4 +95,13 @@ public enum AddressParser {
         if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
         return current.appendingPathComponent(expanded).explorerNormalized
     }
+
+    /// An address that names a file, not a folder: the folder it is in, with the file to select
+    /// there, as Go to Folder does in Finder. Nil for a folder, a package, or what is not there.
+    public static func fileToReveal(_ url: URL) -> (folder: URL, file: URL)? {
+        guard url.isFileURL, url.path != "/" else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
+        return (url.deletingLastPathComponent(), url)
+    }
 }

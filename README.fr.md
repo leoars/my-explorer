@@ -25,7 +25,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Une section **Tags** dans l’arborescence, avec les couleurs du système et les étiquettes déjà vues : un clic cherche sur le Mac les éléments portant cette étiquette.
 - Des onglets, chacun avec son historique, sa sélection, son tri et son filtre. Le bouton de nouvel onglet se trouve juste après le dernier.
 - Plusieurs fenêtres : **Fichier › Nouvelle fenêtre** (⌘N) ou le menu de l’icône du Dock ouvre une autre fenêtre sur le dossier de la fenêtre au premier plan, avec ses propres onglets.
-- Une seule barre d’adresse : elle affiche le fil des dossiers, cliquable, et se transforme en chemin au format texte quand vous cliquez dessus, avec des suggestions pendant la saisie.
+- Une seule barre d’adresse : elle affiche le fil des dossiers, cliquable, et se transforme en chemin au format texte quand vous cliquez dessus, avec des suggestions pendant la saisie. Le chemin d’un fichier, comme `~/Documents/notes.txt`, ouvre son dossier avec le fichier sélectionné.
 - **Précédent**, **Suivant**, **Dossier parent** et **Actualiser**. La liste s’actualise d’elle-même quand les fichiers changent en dehors de l’application.
 - **Filtrer ce dossier** par nom, et **Rechercher des fichiers…** par nom, extension, contenu, date et étiquettes, dans ce dossier ou sur tout le Mac. Les recherches peuvent être enregistrées dans l’arborescence.
 - Des menus dans la fenêtre (My Explorer, Fichier, Édition, Affichage, Navigation, Fenêtre, Aide), en plus de la barre des menus de macOS.

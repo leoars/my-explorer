@@ -25,7 +25,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Seção **Etiquetas** na árvore, com as cores do sistema e as etiquetas já vistas: um clique procura no Mac os itens daquela etiqueta.
 - Abas, cada uma com histórico, seleção, ordenação e filtro próprios. O botão de nova aba fica logo depois da última.
 - Várias janelas: **Arquivo › Nova janela** (⌘N) ou o menu do ícone no Dock abre outra janela na pasta da janela da frente, com abas próprias.
-- Uma barra de endereço só: mostra a trilha de pastas clicável e vira o caminho em texto quando você clica nela, com sugestões enquanto digita.
+- Uma barra de endereço só: mostra a trilha de pastas clicável e vira o caminho em texto quando você clica nela, com sugestões enquanto digita. O caminho de um arquivo, como `~/Documents/notas.txt`, abre a pasta dele com o arquivo selecionado.
 - **Voltar**, **Avançar**, **Subir** e **Atualizar**. A lista se atualiza sozinha quando os arquivos mudam por fora.
 - **Filtrar esta pasta** pelo nome, e **Pesquisar arquivos…** por nome, extensão, conteúdo, data e etiquetas, nesta pasta ou no Mac inteiro. As buscas podem ser salvas na árvore.
 - Menus dentro da janela (My Explorer, Arquivo, Editar, Exibir, Navegar, Janela, Ajuda), além da barra de menus do macOS.

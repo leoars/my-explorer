@@ -3756,7 +3756,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             errorLabel.isHidden = false
             return
         }
-        navigate(.visit(url))
+        if let (folder, file) = AddressParser.fileToReveal(url) {
+            navigate(.visit(folder), revealing: file)
+        } else {
+            navigate(.visit(url))
+        }
         window?.makeFirstResponder(fileListView)
     }
 

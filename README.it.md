@@ -25,7 +25,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - Una sezione **Tag** nell’albero, con i colori del sistema e i tag già visti: un clic cerca sul Mac gli elementi con quel tag.
 - Schede, ciascuna con cronologia, selezione, ordinamento e filtro propri. Il pulsante per una nuova scheda si trova subito dopo l’ultima.
 - Più finestre: **File › Nuova finestra** (⌘N) o il menu dell’icona nel Dock apre un’altra finestra sulla cartella della finestra in primo piano, con le proprie schede.
-- Una sola barra degli indirizzi: mostra il percorso delle cartelle su cui puoi fare clic e diventa il percorso in formato testo quando ci fai clic, con suggerimenti mentre scrivi.
+- Una sola barra degli indirizzi: mostra il percorso delle cartelle su cui puoi fare clic e diventa il percorso in formato testo quando ci fai clic, con suggerimenti mentre scrivi. Il percorso di un file, come `~/Documents/note.txt`, apre la sua cartella con il file selezionato.
 - **Indietro**, **Avanti**, **Cartella superiore** e **Aggiorna**. L’elenco si aggiorna da solo quando i file cambiano dall’esterno.
 - **Filtra questa cartella** per nome e **Cerca file…** per nome, estensione, contenuto, data e tag, in questa cartella o in tutto il Mac. Le ricerche si possono salvare nell’albero.
 - Menu all’interno della finestra (My Explorer, File, Modifica, Visualizza, Navigazione, Finestra, Aiuto), oltre alla barra dei menu di macOS.

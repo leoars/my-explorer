@@ -25,7 +25,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - A **Tags** section in the tree, with the system colours and the tags already seen: a click searches the Mac for the items with that tag.
 - Tabs, each with its own history, selection, sorting and filter. The new tab button sits right after the last tab.
 - Several windows: **File › New window** (⌘N) or the menu of the Dock icon opens another window on the folder in front, with tabs of its own.
-- A single address bar: it shows the clickable folder trail and turns into the path as text when you click it, with suggestions as you type.
+- A single address bar: it shows the clickable folder trail and turns into the path as text when you click it, with suggestions as you type. The path of a file, such as `~/Documents/notes.txt`, opens its folder with the file selected.
 - **Back**, **Forward**, **Up** and **Refresh**. The list refreshes by itself when files change outside the app.
 - **Filter this folder** by name, and **Search Files…** by name, extension, content, date and tags, in this folder or across the whole Mac. Searches can be saved to the tree.
 - Menus inside the window (My Explorer, File, Edit, View, Navigate, Window, Help), in addition to the macOS menu bar.

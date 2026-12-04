@@ -59,6 +59,21 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(AddressParser.resolve("file://remote/share", relativeTo: root))
         XCTAssertNil(AddressParser.resolve("", relativeTo: root))
     }
+
+    func testAddressOfAFileRevealsItInItsFolder() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("address-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Sub.app"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("notes.txt")
+        try Data("x".utf8).write(to: file)
+        let revealed = AddressParser.fileToReveal(file)
+        XCTAssertEqual(revealed?.folder.standardizedFileURL.path, folder.standardizedFileURL.path)
+        XCTAssertEqual(revealed?.file.path, file.path)
+        XCTAssertNil(AddressParser.fileToReveal(folder))
+        XCTAssertNil(AddressParser.fileToReveal(folder.appendingPathComponent("Sub.app")))
+        XCTAssertNil(AddressParser.fileToReveal(folder.appendingPathComponent("missing.txt")))
+        XCTAssertNil(AddressParser.fileToReveal(URL(string: "s3://bucket/key.txt")!))
+    }
 }
 
 @MainActor

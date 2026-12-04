@@ -25,7 +25,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Sección **Etiquetas** en el árbol, con los colores del sistema y las etiquetas ya vistas: un clic busca en el Mac los elementos con esa etiqueta.
 - Pestañas, cada una con su propio historial, selección, orden y filtro. El botón de nueva pestaña queda justo después de la última.
 - Varias ventanas: **Archivo › Nueva ventana** (⌘N) o el menú del icono en el Dock abre otra ventana en la carpeta de la ventana del frente, con sus propias pestañas.
-- Una sola barra de direcciones: muestra la ruta de carpetas en la que puedes hacer clic y se convierte en la ruta en texto cuando haces clic en ella, con sugerencias mientras escribes.
+- Una sola barra de direcciones: muestra la ruta de carpetas en la que puedes hacer clic y se convierte en la ruta en texto cuando haces clic en ella, con sugerencias mientras escribes. La ruta de un archivo, como `~/Documents/notas.txt`, abre su carpeta con el archivo seleccionado.
 - **Atrás**, **Adelante**, **Subir** y **Actualizar**. La lista se actualiza sola cuando los archivos cambian desde fuera.
 - **Filtrar esta carpeta** por nombre y **Buscar archivos…** por nombre, extensión, contenido, fecha y etiquetas, en esta carpeta o en todo el Mac. Las búsquedas se pueden guardar en el árbol.
 - Menús dentro de la ventana (My Explorer, Archivo, Editar, Ver, Navegar, Ventana, Ayuda), además de la barra de menús de macOS.

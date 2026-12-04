@@ -25,7 +25,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Ein Bereich **Tags** im Baum, mit den Systemfarben und den bereits gesehenen Tags: Ein Klick sucht auf dem Mac nach den Objekten mit diesem Tag.
 - Tabs, jeder mit eigenem Verlauf, eigener Auswahl, Sortierung und eigenem Filter. Die Taste für einen neuen Tab steht direkt hinter dem letzten Tab.
 - Mehrere Fenster: **Datei › Neues Fenster** (⌘N) oder das Menü des Dock-Symbols öffnet ein weiteres Fenster im Ordner des vorderen Fensters, mit eigenen Tabs.
-- Eine einzige Adressleiste: Sie zeigt den anklickbaren Ordnerpfad und wird beim Anklicken zum Pfad als Text, mit Vorschlägen während der Eingabe.
+- Eine einzige Adressleiste: Sie zeigt den anklickbaren Ordnerpfad und wird beim Anklicken zum Pfad als Text, mit Vorschlägen während der Eingabe. Der Pfad einer Datei, etwa `~/Documents/Notizen.txt`, öffnet ihren Ordner mit der Datei ausgewählt.
 - **Zurück**, **Vorwärts**, **Übergeordneter Ordner** und **Aktualisieren**. Die Liste aktualisiert sich von selbst, wenn sich Dateien außerhalb der App ändern.
 - **Diesen Ordner filtern** nach Namen und **Dateien suchen…** nach Name, Erweiterung, Inhalt, Datum und Tags, in diesem Ordner oder auf dem gesamten Mac. Suchen lassen sich im Baum sichern.
 - Menüs im Fenster (My Explorer, Datei, Bearbeiten, Ansicht, Navigation, Fenster, Hilfe), zusätzlich zur Menüleiste von macOS.
