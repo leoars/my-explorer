@@ -47,8 +47,8 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Opérations sur les fichiers
 
 - Barre de commandes avec **Nouveau**, **Couper**, **Copier**, **Coller**, **Renommer**, **Partager** et **Supprimer**.
-- **Nouveau dossier** crée le dossier directement dans la liste, avec le nom prêt à être modifié : Entrée garde le nom et Échap annule le dossier.
-- **Nouveau** › Fichier texte, Image PNG, Image JPEG ou Fichier Markdown crée le fichier directement dans la liste, avec le nom prêt à être modifié.
+- **Nouveau** › Dossier, Fichier texte, Image PNG, Image JPEG ou Fichier Markdown crée l’élément directement dans la liste, avec le nom prêt à être modifié : Entrée garde le nom et Échap annule l’élément. Dans un cloud ou sur un serveur, **Nouveau** › ne propose que Dossier.
+- Le même **Nouveau** › se trouve dans le menu d’un espace vide de la liste et, dans l’arborescence, dans le menu d’un dossier, d’un volume ou d’une connexion cloud, où il crée l’élément dans le dossier cliqué. La liste laisse toujours un espace vide après le dernier élément, pour qu’un dossier plein ait encore un endroit où cliquer.
 - Les éléments coupés apparaissent estompés jusqu’à ce qu’ils soient collés, comme dans Windows.
 - Copie et déplacement avec progression, pause et vérification. Si le nom existe déjà : remplacer, fusionner les dossiers, conserver les deux ou ignorer.
 - Les copies, déplacements et suppressions s’exécutent en même temps, comme dans Windows 11 : une ligne pour chacun dans la fenêtre de progression, avec ses propres boutons **Pause** et **Annuler**. Une opération sur des éléments qu’une autre utilise attend son tour et démarre seule.

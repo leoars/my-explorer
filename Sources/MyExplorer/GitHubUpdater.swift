@@ -38,7 +38,8 @@ final class GitHubUpdater {
     private var task: Task<Void, Never>?
     private var staged: URL?
     private var progress: UpdateProgressController?
-    private weak var prompt: NSAlert?
+    /// The offer of an update, while it is shown.
+    private(set) weak var prompt: NSAlert?
     var requestRestart: (() -> Void)?
     var changed: (() -> Void)?
     private(set) var status = "updates.idle" { didSet { changed?() } }
@@ -208,18 +209,40 @@ final class GitHubUpdater {
         Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
+    /// The newest build after the installed one, from two answers of GitHub: the list of releases
+    /// and the release it calls the latest. The list can stay behind for a long time after a
+    /// release is published (an hour, measured on 02/12/2026, while the latest was already right),
+    /// so neither is trusted alone; the check fails only when both do.
     private func newest(after minimumBuild: Int) async throws -> Candidate? {
         let current = max(try UpdateInstaller.build(app), minimumBuild)
         var best: Candidate?
-        var page = 1
-        while true {
-            let url = URL(string: api + "?per_page=100&page=\(page)")!
-            let (data, response) = try await session.data(for: request(url))
-            try validate(response)
-            let releases = try JSONDecoder().decode([GitHubUpdateRelease].self, from: data)
-            if let candidate = GitHubUpdateRelease.newest(in: releases, after: best?.build ?? current) { best = candidate }
-            if releases.count < 100 { break }
-            page += 1
+        var failure: Error?
+        do {
+            var page = 1
+            while true {
+                let url = URL(string: api + "?per_page=100&page=\(page)")!
+                let (data, response) = try await session.data(for: request(url))
+                try validate(response)
+                let releases = try JSONDecoder().decode([GitHubUpdateRelease].self, from: data)
+                if let candidate = GitHubUpdateRelease.newest(in: releases, after: best?.build ?? current) { best = candidate }
+                if releases.count < 100 { break }
+                page += 1
+            }
+        } catch {
+            try Task.checkCancellation()
+            failure = error
+        }
+        do {
+            let (data, response) = try await session.data(for: request(URL(string: api + "/latest")!))
+            // 404: the repository has no release that is not a draft or a pre-release.
+            if (response as? HTTPURLResponse)?.statusCode != 404 {
+                try validate(response)
+                let latest = try JSONDecoder().decode(GitHubUpdateRelease.self, from: data)
+                if let candidate = GitHubUpdateRelease.newest(in: [latest], after: best?.build ?? current) { best = candidate }
+            }
+        } catch {
+            try Task.checkCancellation()
+            if let failure { throw failure }
         }
         return best
     }

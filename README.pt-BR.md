@@ -47,8 +47,8 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Operações com arquivos
 
 - Barra de comandos com **Novo**, **Recortar**, **Copiar**, **Colar**, **Renomear**, **Compartilhar** e **Excluir**.
-- **Nova pasta** cria a pasta direto na lista, com o nome pronto para editar: Enter mantém o nome e Esc cancela a pasta.
-- **Novo** › Arquivo de texto, Imagem PNG, Imagem JPEG ou Arquivo Markdown cria o arquivo direto na lista, com o nome pronto para editar.
+- **Novo** › Pasta, Arquivo de texto, Imagem PNG, Imagem JPEG ou Arquivo Markdown cria o item direto na lista, com o nome pronto para editar: Enter mantém o nome e Esc cancela o item. Numa nuvem ou num servidor, **Novo** › tem só Pasta.
+- O mesmo **Novo** › está no menu de um lugar vazio da lista e, na árvore, no menu de uma pasta, de um volume ou de uma conexão de nuvem, onde cria o item dentro da pasta clicada. A lista sempre deixa um espaço vazio depois do último item, para que uma pasta cheia ainda tenha onde clicar.
 - Itens recortados ficam esmaecidos até serem colados, como no Windows.
 - Copiar e mover com progresso, pausa e verificação. Se o nome já existir: substituir, mesclar pastas, manter ambos ou ignorar.
 - Cópias, movimentações e exclusões rodam ao mesmo tempo, como no Windows 11: uma linha para cada uma na janela de progresso, com **Pausar** e **Cancelar** próprios. Uma operação sobre itens que outra está usando espera a vez e começa sozinha.

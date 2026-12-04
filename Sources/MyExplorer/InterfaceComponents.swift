@@ -385,6 +385,15 @@ final class ExplorerTableView: NSTableView, @preconcurrency NSServicesMenuReques
         return true
     }
 
+    /// Empty room kept below the last row, two rows high. Each row takes the whole width, so a
+    /// list that fills the window would otherwise leave no empty place to click: the folder's own
+    /// menu (New, Paste...), a click that clears the selection and a drop into the folder need one.
+    var trailingBand: CGFloat { 2 * rowHeight }
+    var lastRowBottom: CGFloat { numberOfRows > 0 ? rect(ofRow: numberOfRows - 1).maxY : 0 }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(NSSize(width: newSize.width, height: max(newSize.height, lastRowBottom + trailingBand)))
+    }
+
     var renameCandidate: ((NSPoint) -> (() -> Void)?)?
     private var clickedName: (() -> Void)?
     private var renameDelay: Task<Void, Never>?

@@ -47,8 +47,8 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Operaciones con archivos
 
 - Barra de comandos con **Nuevo**, **Cortar**, **Copiar**, **Pegar**, **Cambiar nombre**, **Compartir** y **Eliminar**.
-- **Nueva carpeta** crea la carpeta directamente en la lista, con el nombre listo para editar: Intro mantiene el nombre y Esc cancela la carpeta.
-- **Nuevo** › Archivo de texto, Imagen PNG, Imagen JPEG o Archivo Markdown crea el archivo directamente en la lista, con el nombre listo para editar.
+- **Nuevo** › Carpeta, Archivo de texto, Imagen PNG, Imagen JPEG o Archivo Markdown crea el elemento directamente en la lista, con el nombre listo para editar: Intro mantiene el nombre y Esc cancela el elemento. En una nube o en un servidor, **Nuevo** › solo tiene Carpeta.
+- El mismo **Nuevo** › está en el menú de un espacio vacío de la lista y, en el árbol, en el menú de una carpeta, un volumen o una conexión de nube, donde crea el elemento dentro de la carpeta en la que se hizo clic. La lista siempre deja un espacio vacío después del último elemento, para que una carpeta llena todavía tenga dónde hacer clic.
 - Los elementos cortados se ven atenuados hasta que se pegan, como en Windows.
 - Copiar y mover con progreso, pausa y verificación. Si el nombre ya existe: reemplazar, combinar carpetas, conservar ambos u omitir.
 - Las copias, los traslados y las eliminaciones se ejecutan a la vez, como en Windows 11: una fila para cada uno en la ventana de progreso, con su propio **Pausar** y **Cancelar**. Una operación sobre elementos que otra está usando espera su turno y empieza sola.

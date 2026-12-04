@@ -292,6 +292,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             MainActor.assumeIsolated { self?.keyboardFocusChanged() }
         }
         tree.canBeFavorite = { [weak self] url in self?.canKeepAsShortcut(url) ?? false }
+        tree.newMenuForFolder = { [weak self] url in self?.newSubmenuItem(in: url) }
         systemVolumes.start()
         tree.onDisconnectCloud = { [weak self] id in self?.promptToDisconnect(id) }
         tree.onRemoveMount = { [weak self] mount in self?.systemVolumes.remove(mount) }
@@ -2862,9 +2863,13 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
                   let destination = pasteDestination(menuItem) else { return false }
             return FileCommands.shared.canPaste(into: destination) && !session.blocksInteraction
         case #selector(newFileFromTemplate):
+            if let folder = newItemFolder(menuItem) { return !session.blocksInteraction && FileCommands.shared.canCreateFile(in: folder) }
             return (menuItem.menu === table.menu || menuItem.menu?.supermenu === table.menu || acceptsFileListCommands || fromToolbar(menuItem))
                 && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFile(in: session.history.current.url)
-        case #selector(newFolder): return (menuItem.menu?.supermenu === table.menu || acceptsFileListCommands || fromToolbar(menuItem)) && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFolder(in: session.history.current.url)
+        case #selector(newFolder):
+            if let folder = newItemFolder(menuItem) { return !session.blocksInteraction && FileCommands.shared.canCreateFolder(in: folder) }
+            return (menuItem.menu === table.menu || menuItem.menu?.supermenu === table.menu || acceptsFileListCommands || fromToolbar(menuItem))
+                && !session.blocksInteraction && deniedFolder == nil && FileCommands.shared.canCreateFolder(in: session.history.current.url)
         case #selector(extractFile): return local && entries.count == 1 && !entries[0].isDirectory && entries[0].url.pathExtension.lowercased() == "zip"
         case #selector(properties): return !entries.isEmpty && !session.blocksInteraction
         case #selector(openSelected): return entries.count == 1 && !session.blocksInteraction
@@ -2900,8 +2905,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func rebuildContextMenu(_ menu: NSMenu, entries: [FileEntry]) {
         contextEntries = entries
         menu.removeAllItems()
-        func item(_ key: String, _ action: Selector, _ symbol: String, to destination: NSMenu = menu) {
-            let entry = destination.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: "")
+        func item(_ key: String, _ action: Selector, _ symbol: String) {
+            let entry = menu.addItem(withTitle: L10n.text(key), action: action, keyEquivalent: "")
             entry.target = self
             entry.image = ExplorerStyle.symbol(symbol, description: entry.title)
         }
@@ -2913,6 +2918,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             return
         }
         if !contextEntries.isEmpty {
+            // The tree's menu creates inside the folder clicked there.
+            if menu === treeMenu, contextEntries.count == 1, let folder = contextEntries.first, folder.canNavigate, !folder.isLockedSecureFolder {
+                menu.addItem(newSubmenuItem(in: folder.url))
+                menu.addItem(.separator())
+            }
             item("command.cut_files", #selector(cutFiles), "scissors")
             item("command.copy_files", #selector(copyFiles), "doc.on.doc")
             if contextEntries.allSatisfy({ $0.url.isFileURL && $0.secureFolderURL == nil }) {
@@ -2975,15 +2985,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             menu.addItem(.separator())
             item("command.properties", #selector(properties), "info.circle")
         } else {
-            let submenu = NSMenu(title: L10n.text("command.new"))
-            item("kind.folder", #selector(newFolder), "folder.badge.plus", to: submenu)
-            if session.history.current.url.isFileURL {
-                addNewFileItems(to: submenu)
-            }
-            let new = menu.addItem(withTitle: submenu.title, action: nil, keyEquivalent: "")
-            new.identifier = NSUserInterfaceItemIdentifier("explorer.context.new")
-            new.image = ExplorerStyle.symbol("doc.badge.plus", description: new.title)
-            new.submenu = submenu
+            menu.addItem(newSubmenuItem())
             item("command.paste_files", #selector(pasteFiles), "doc.on.clipboard")
             item("command.undo_files", #selector(undoFileOperation), "arrow.uturn.backward")
             menu.addItem(.separator())
@@ -3406,12 +3408,53 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     static func oneFolder(_ entries: [FileEntry]) -> Bool {
         Set(entries.map { $0.url.deletingLastPathComponent().standardizedFileURL.path }).count == 1
     }
-    @objc func newFolder(_ sender: Any?) { if deniedFolder == nil { FileCommands.shared.claim(self); FileCommands.shared.newFolder(in: session.history.current.url) } }
+    @objc func newFolder(_ sender: Any?) {
+        if let folder = newItemFolder(sender) {
+            showForNewItem(folder)
+            FileCommands.shared.claim(self); FileCommands.shared.newFolder(in: folder)
+            return
+        }
+        if deniedFolder == nil { FileCommands.shared.claim(self); FileCommands.shared.newFolder(in: session.history.current.url) }
+    }
     /// New › Text file, PNG image, JPEG image, Markdown file (the item's identifier names the kind).
     @objc func newFileFromTemplate(_ sender: Any?) {
-        guard deniedFolder == nil, let raw = (sender as? NSMenuItem)?.identifier?.rawValue,
+        guard let raw = (sender as? NSMenuItem)?.identifier?.rawValue,
               let template = NewFileTemplate(rawValue: String(raw.dropFirst("explorer.new.".count))) else { return }
+        if let folder = newItemFolder(sender) {
+            showForNewItem(folder)
+            FileCommands.shared.claim(self); FileCommands.shared.newFile(template, in: folder)
+            return
+        }
+        guard deniedFolder == nil else { return }
         FileCommands.shared.claim(self); FileCommands.shared.newFile(template, in: session.history.current.url)
+    }
+
+    /// The folder a New item of the tree's menu creates in (the folder clicked there); nil for the
+    /// New button and the list's menu, which create in the folder the list shows.
+    private func newItemFolder(_ sender: Any?) -> URL? { (sender as? NSMenuItem)?.representedObject as? URL }
+
+    /// The list goes to the tree's folder first: the new item is then selected there with its
+    /// name open for editing, as when it is made in the folder the list shows.
+    private func showForNewItem(_ folder: URL) {
+        if session.history.current.url.explorerIdentity != folder.explorerIdentity { navigate(.visit(folder)) }
+    }
+
+    /// "New ›": a folder first, as in Windows 11, then the kinds of file (only in a folder of this
+    /// Mac). `folder` is the tree's folder; nil creates in the folder the list shows.
+    func newSubmenuItem(in folder: URL? = nil) -> NSMenuItem {
+        let submenu = NSMenu(title: L10n.text("command.new"))
+        let entry = submenu.addItem(withTitle: L10n.text("command.new_folder"), action: #selector(newFolder(_:)), keyEquivalent: "")
+        entry.target = self
+        entry.identifier = NSUserInterfaceItemIdentifier("explorer.new.folder")
+        entry.image = ExplorerStyle.symbol("folder.badge.plus", description: entry.title)
+        if (folder ?? session.history.current.url).isFileURL { addNewFileItems(to: submenu) }
+        if let folder { for item in submenu.items { item.representedObject = folder } }
+        let new = NSMenuItem(title: L10n.text("command.new"), action: nil, keyEquivalent: "")
+        new.identifier = NSUserInterfaceItemIdentifier(folder == nil ? "explorer.context.new" : "explorer.tree.new")
+        new.image = ExplorerStyle.symbol("doc.badge.plus", description: new.title)
+        new.submenu = submenu
+        ExplorerStyle.configureMenu(submenu)
+        return new
     }
     /// The four New file items, for the New button and the list's context menu.
     func addNewFileItems(to menu: NSMenu) {
@@ -3435,6 +3478,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     private func beginPendingFolderRename() {
         guard let pending = pendingFolderRename else { return }
+        // Made from the tree's menu, the list may still be on its way to the new item's folder.
+        if pending.until > Date(), session.isLoading { return }
         guard pending.until > Date(), pending.tab == workspace.activeID,
               session.history.current.url.explorerIdentity == pending.parent else { pendingFolderRename = nil; return }
         // Not listed yet (the folder is read again after the operation), or the command not over

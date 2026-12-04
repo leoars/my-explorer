@@ -116,6 +116,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     var fileMenuForFolder: ((FileEntry, Bool) -> NSMenu?)?
     /// Whether a folder may be a favorite: a real folder of this Mac, not a protected folder's package.
     var canBeFavorite: ((URL) -> Bool)?
+    /// "New ›" for a folder of the tree whose menu is not the list's: a volume, a cloud connection.
+    var newMenuForFolder: ((URL) -> NSMenuItem?)?
     /// The places that are always there, from the home folder to the Trash.
     private var fixedRoots: [FolderNode]
     /// The person's favorite folders and the folders opened most recently, above the places. As
@@ -452,6 +454,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
            let location = RemoteLocation.parse(node.url), location.key.isEmpty {
             // A connection: open it, keep it as a favorite, or disconnect it.
             let menu = NSMenu()
+            if let new = newMenuForFolder?(node.url) { menu.addItem(new); menu.addItem(.separator()) }
             let open = menu.addItem(withTitle: L10n.text("command.open"), action: #selector(openNode(_:)), keyEquivalent: "")
             open.target = self
             open.representedObject = node.url
@@ -489,6 +492,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             return menu
         }
         let menu = NSMenu()
+        if node.volume != nil, let new = newMenuForFolder?(node.url) { menu.addItem(new); menu.addItem(.separator()) }
         if let favorite { menu.addItem(favorite); menu.addItem(.separator()) }
         let item = menu.addItem(withTitle: L10n.text("command.properties"), action: #selector(volumeProperties(_:)), keyEquivalent: "")
         item.target = self

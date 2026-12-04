@@ -47,8 +47,8 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Dateioperationen
 
 - Befehlsleiste mit **Neu**, **Ausschneiden**, **Kopieren**, **Einfügen**, **Umbenennen**, **Teilen** und **Löschen**.
-- **Neuer Ordner** legt den Ordner direkt in der Liste an, mit bearbeitbarem Namen: Eingabe behält den Namen, Esc verwirft den Ordner.
-- **Neu** › Textdatei, PNG-Bild, JPEG-Bild oder Markdown-Datei legt die Datei direkt in der Liste an, mit bearbeitbarem Namen.
+- **Neu** › Ordner, Textdatei, PNG-Bild, JPEG-Bild oder Markdown-Datei legt das Objekt direkt in der Liste an, mit bearbeitbarem Namen: Eingabe behält den Namen, Esc verwirft das Objekt. In einer Cloud oder auf einem Server bietet **Neu** › nur Ordner.
+- Dasselbe **Neu** › steht im Menü einer leeren Stelle der Liste und in der Seitenleiste im Menü eines Ordners, eines Volumes oder einer Cloud-Verbindung, wo es das Objekt im angeklickten Ordner anlegt. Die Liste lässt nach dem letzten Objekt immer etwas Platz frei, damit man auch in einem vollen Ordner noch eine freie Stelle anklicken kann.
 - Ausgeschnittene Objekte erscheinen abgeblendet, bis sie eingefügt werden, wie in Windows.
 - Kopieren und Bewegen mit Fortschritt, Pause und Überprüfung. Wenn der Name bereits vorhanden ist: ersetzen, Ordner zusammenführen, beide behalten oder überspringen.
 - Kopier-, Verschiebe- und Löschvorgänge laufen gleichzeitig, wie in Windows 11: je eine Zeile im Fortschrittsfenster, mit eigenem **Anhalten** und **Abbrechen**. Ein Vorgang an Objekten, die ein anderer gerade verwendet, wartet und startet von selbst.

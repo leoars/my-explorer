@@ -1392,6 +1392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 if arguments.contains("--file-commands-smoke") {
                     try await testFileCommands(root: root, browser: controller)
+                    try await testNewInTreeAndEmptyBand(root: root, browser: controller)
                     print("SMOKE PASS: Duplicate numbers files and folders, selects the copies and undoes; Make Shortcut beside the original; a folder shortcut opens in the list, a broken one says so; menu items with Command+D and Control+Command+A follow the selection; batch rename with preview, a name in use stopping it, order kept, results selected, the hidden-name question; Properties Locked and Comments saved, shown, kept by Cancel and taken off; a locked item to the Trash asked about, kept by Stop, locked again after a stop that follows Continue, moved by Continue, back locked by Undo; Open With filled on opening, default first, this app left out, Change the Default changing only the default and reporting a refusal, the Always box only for one kind")
                     NSApp.terminate(nil)
                     return
@@ -2687,16 +2688,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let node = browser.tree.cloudConnectionsForSmoke.first(where: { $0.url.explorerIdentity == root.explorerIdentity }),
               let menu = browser.tree.contextMenuForSmoke(node) else { throw SmokeFailure.failed("No menu for the connection") }
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        guard titles == [L10n.text("command.open"), L10n.text("favorites.add"), L10n.text("command.copy_path"), L10n.text("volume.disconnect")] else {
+        guard titles == [L10n.text("command.new"), L10n.text("command.open"), L10n.text("favorites.add"), L10n.text("command.copy_path"), L10n.text("volume.disconnect")] else {
             throw SmokeFailure.failed("Connection menu: \(titles)")
         }
         // Copy Path gives the connection's address, as for a folder.
-        let copy = menu.items[2]
+        guard let copy = menu.item(withTitle: L10n.text("command.copy_path")) else { throw SmokeFailure.failed("Missing Copy Path") }
         _ = (copy.target as? NSObject)?.perform(copy.action, with: copy)
         guard NSPasteboard.general.string(forType: .string) == CloudAccounts.shared.address(for: root) else {
             throw SmokeFailure.failed("Copy Path gave \(NSPasteboard.general.string(forType: .string) ?? "nothing")")
         }
-        let add = menu.items[1]
+        guard let add = menu.item(withTitle: L10n.text("favorites.add")) else { throw SmokeFailure.failed("Missing Add to favorites") }
         _ = (add.target as? NSObject)?.perform(add.action, with: add)
         guard shortcuts.isFavorite(root) else { throw SmokeFailure.failed("The connection did not become a favorite") }
         // A folder inside the bucket, from the list's menu.
@@ -2754,19 +2755,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             browser.navigate(.visit(url))
             try await waitForListing(browser)
             browser.rebuildContextMenu(menu, entries: [])
-            guard let submenu = menu.item(withTitle: L10n.text("command.new"))?.submenu,
-                  let item = submenu.items.first, item.title == L10n.text("kind.folder"),
-                  let action = item.action, action == #selector(ExplorerWindowController.newFolder(_:)),
-                  menu.items.allSatisfy({ $0.action != action }),
-                  browser.validateMenuItem(item) == enabled else { throw SmokeFailure.failed("Incorrect New › Folder item") }
-            let files = submenu.items.dropFirst()
-            guard files.count == (url.isFileURL ? NewFileTemplate.allCases.count : 0),
-                  files.allSatisfy({ browser.validateMenuItem($0) }) else {
+            // New ›: the folder first, as in Windows 11; then the kinds of file, only in a folder of this Mac.
+            guard menu.item(withTitle: L10n.text("command.new_folder")) == nil,
+                  let newFiles = menu.items.first(where: { $0.identifier?.rawValue == "explorer.context.new" }),
+                  let item = newFiles.submenu?.items.first, item.identifier?.rawValue == "explorer.new.folder", let action = item.action,
+                  browser.validateMenuItem(item) == enabled else { throw SmokeFailure.failed("Incorrect New Folder availability") }
+            let fileItems = Array(newFiles.submenu!.items.dropFirst())
+            guard fileItems.count == (url.isFileURL ? NewFileTemplate.allCases.count : 0),
+                  fileItems.allSatisfy({ browser.validateMenuItem($0) }) else {
                 throw SmokeFailure.failed("Incorrect New file submenu for \(url)")
             }
             if enabled && url.isFileURL {
                 try await testLocalNewFolder(in: url, browser: browser, action: action, item: item)
-                try await testLocalNewFiles(in: url, browser: browser, submenu: submenu)
+                try await testLocalNewFiles(in: url, browser: browser, submenu: newFiles.submenu!)
             } else if enabled {
                 NSApp.sendAction(action, to: item.target, from: item)
                 try await waitForCondition("folder name prompt") { window.attachedSheet != nil }
@@ -4295,8 +4296,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let suite = "MyExplorer.UpdateSmoke.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { throw SmokeFailure.failed("No defaults for the update check") }
         defer { defaults.removePersistentDomain(forName: suite) }
-        for (code, key, quiet) in [(200, "updates.current", false), (500, "updates.failed", false), (403, "updates.access", false), (200, "updates.current", true)] {
-            SmokeGitHubReleases.status = code
+        // The list behind (no release, or failing) while GitHub already names the latest release:
+        // the update is offered all the same. A latest release that is not newer changes nothing.
+        let installed = try UpdateInstaller.build(Bundle.main.bundleURL)
+        for (code, latest) in [(200, (200, installed + 1)), (500, (200, installed + 1))] {
+            SmokeGitHubReleases.status = code; SmokeGitHubReleases.latest = latest; SmokeGitHubReleases.asked = []
+            let updater = GitHubUpdater(defaults: defaults, protocols: [SmokeGitHubReleases.self])
+            updater.checkNow(from: window, announcing: true)
+            try await waitForCondition("update offered from the latest release with the list at \(code)") { updater.prompt != nil && window.attachedSheet != nil }
+            guard let offer = updater.prompt, offer.messageText.contains("9.9.9"), offer.messageText.contains(String(installed + 1)),
+                  SmokeGitHubReleases.asked.contains(where: { $0.hasSuffix("/releases") }),
+                  SmokeGitHubReleases.asked.contains(where: { $0.hasSuffix("/releases/latest") }) else {
+                throw SmokeFailure.failed("Latest release not offered with the list at \(code): \(SmokeGitHubReleases.asked)")
+            }
+            updater.cancel()
+            try await waitForCondition("update offer closed") { window.attachedSheet == nil }
+        }
+        for (code, key, quiet, latest) in [(200, "updates.current", false, nil), (500, "updates.failed", false, (500, 0)), (403, "updates.access", false, (403, 0)),
+                                           (200, "updates.current", false, (200, installed)), (200, "updates.current", false, (500, 0)),
+                                           (200, "updates.current", true, nil)] as [(Int, String, Bool, (Int, Int)?)] {
+            SmokeGitHubReleases.status = code; SmokeGitHubReleases.latest = latest.map { (status: $0.0, build: $0.1) }
             let updater = GitHubUpdater(defaults: defaults, protocols: [SmokeGitHubReleases.self])
             updater.checkNow(from: window, announcing: !quiet)
             try await waitForCondition("update check \(code) answered") { updater.status == key }
@@ -5927,10 +5946,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             throw SmokeFailure.failed("Place not protected in the favorites group")
         }
         browser.rebuildContextMenu(listMenu, entries: [])
-        guard let folder = listMenu.item(withTitle: L10n.text("command.new"))?.submenu?.item(withTitle: L10n.text("kind.folder")),
-              let paste = listMenu.item(withTitle: L10n.text("command.paste_files")),
-              !browser.validateMenuItem(folder), !browser.validateMenuItem(paste) else {
-            throw SmokeFailure.failed("Incorrect folder or paste command in the favorites group")
+        let newFolderItem = listMenu.items.first { $0.identifier?.rawValue == "explorer.context.new" }?.submenu?.items.first
+        for item in [newFolderItem, listMenu.item(withTitle: L10n.text("command.paste_files"))] {
+            let title = item?.title ?? "?"
+            guard let item, !browser.validateMenuItem(item) else {
+                throw SmokeFailure.failed("\(title) enabled in the favorites group")
+            }
         }
         // Removing a favorite from the list's menu takes it out of the list at once.
         browser.rebuildContextMenu(listMenu, entries: [browser.visibleEntries[1]])
@@ -6038,6 +6059,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
             }
         }
+        ExplorerStyle.browserPreferences.expandTreeToOpenFolder = false
     }
 
     private func testInlineRename(root: URL, browser: ExplorerWindowController) async throws {
@@ -6609,6 +6631,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try await waitForListing(controller)
         try await waitForCondition("tree refresh preserves expansion") {
             !treeRoot.loading && controller.tree.outline.isItemExpanded(treeRoot) && treeRoot.children?.contains { $0.url.path == renamed.path } == false
+        }
+    }
+
+    /// A list that fills the window keeps an empty band below the last row, where a click finds no
+    /// item (so the folder's own menu, with New ›, opens there); the tree's menu has New › too,
+    /// creating in the folder clicked there: the list goes to it, and the new folder is selected
+    /// with its name open, as in the list.
+    private func testNewInTreeAndEmptyBand(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("TreeNew")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 1...120 { try Data().write(to: folder.appendingPathComponent(String(format: "file%03d.txt", index))) }
+        defer { try? fm.removeItem(at: folder) }
+        guard let window = browser.window else { throw SmokeFailure.failed("Missing browser") }
+        browser.navigate(.visit(folder)); try await waitForListing(browser)
+        browser.table.layoutSubtreeIfNeeded()
+        let table = browser.table, clip = browser.fileScroll.contentView
+        guard table.lastRowBottom > clip.bounds.height else { throw SmokeFailure.failed("The list does not fill the window") }
+        guard table.frame.height >= table.lastRowBottom + 2 * table.rowHeight - 0.5,
+              table.row(at: NSPoint(x: 10, y: table.lastRowBottom + table.rowHeight)) == -1 else {
+            throw SmokeFailure.failed("No empty band below the last row")
+        }
+        // The end of the list still shows the last row whole.
+        table.scrollRowToVisible(table.numberOfRows - 1)
+        guard clip.documentVisibleRect.contains(table.rect(ofRow: table.numberOfRows - 1)) else {
+            throw SmokeFailure.failed("The last row is not shown whole at the end of the list")
+        }
+        // The tree's menu: New › with the folder first, made in the folder clicked in the tree.
+        browser.navigate(.visit(root)); try await waitForListing(browser)
+        let outline = browser.tree.outline
+        func row(of url: URL) -> Int? {
+            (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? FolderNode)?.url.explorerIdentity == url.explorerIdentity }
+        }
+        try await waitForCondition("smoke folder in the tree") { row(of: root) != nil }
+        outline.expandItem(outline.item(atRow: row(of: root)!))
+        try await waitForCondition("folder in the tree") {
+            (0..<outline.numberOfRows).contains { (outline.item(atRow: $0) as? FolderNode)?.url.explorerIdentity == folder.explorerIdentity }
+        }
+        guard let node = (0..<outline.numberOfRows).compactMap({ outline.item(atRow: $0) as? FolderNode })
+                .first(where: { $0.url.explorerIdentity == folder.explorerIdentity }),
+              let menu = browser.tree.contextMenuForSmoke(node),
+              let new = menu.items.first(where: { $0.identifier?.rawValue == "explorer.tree.new" }), let submenu = new.submenu,
+              let item = submenu.items.first, item.identifier?.rawValue == "explorer.new.folder", let action = item.action,
+              submenu.items.count == 1 + NewFileTemplate.allCases.count,
+              submenu.items.allSatisfy({ browser.validateMenuItem($0) }) else {
+            throw SmokeFailure.failed("Incorrect New submenu in the tree's menu")
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.sendAction(action, to: item.target, from: item)
+        let name = L10n.text("folder.default")
+        try await waitForCondition("new folder made from the tree, selected and named in the list") {
+            guard !FileCommands.shared.isBusy, !browser.session.isLoading,
+                  browser.session.history.current.url.explorerIdentity == folder.explorerIdentity,
+                  fm.fileExists(atPath: folder.appendingPathComponent(name).path),
+                  browser.table.numberOfSelectedRows == 1, browser.entry(atRow: browser.table.selectedRow)?.name == name,
+                  let field = window.firstResponder as? NSTextView else { return false }
+            return field.string == name
+        }
+        try sendKey("\u{1b}", code: 53, flags: [], to: browser)
+        try await waitForCondition("Escape cancelled the folder made from the tree") {
+            !fm.fileExists(atPath: folder.appendingPathComponent(name).path) && !FileCommands.shared.isBusy
         }
     }
 
@@ -8232,15 +8315,28 @@ private final class SmokeDraggingInfo: NSObject, NSDraggingInfo {
                                 using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
 
-/// Answers for the list of releases of GitHub: no release, with the status the test sets.
+/// Answers for GitHub's releases: the list has no release, with the status the test sets, and the
+/// latest release is the one the test sets (none: 404, as in a repository without releases).
 final class SmokeGitHubReleases: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var latest: (status: Int, build: Int)?
+    nonisolated(unsafe) static var asked: [String] = []
+    private static let lock = NSLock()
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "api.github.com" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let path = request.url?.path ?? ""
+        Self.lock.withLock { Self.asked.append(path) }
+        var status = Self.status, body = "[]"
+        if path.hasSuffix("/latest") {
+            if let latest = Self.latest {
+                status = latest.status
+                body = #"{"draft":false,"tag_name":"v9.9.9","assets":[{"id":1,"name":"MyExplorer-macOS-universal-\#(latest.build).dmg","size":1024,"state":"uploaded"}]}"#
+            } else { status = 404; body = "{}" }
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("[]".utf8))
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

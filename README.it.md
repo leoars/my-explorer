@@ -47,8 +47,8 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 ### Operazioni sui file
 
 - Barra dei comandi con **Nuovo**, **Taglia**, **Copia**, **Incolla**, **Rinomina**, **Condividi** ed **Elimina**.
-- **Nuova cartella** crea la cartella direttamente nell’elenco, con il nome pronto da modificare: Invio mantiene il nome ed Esc annulla la cartella.
-- **Nuovo** › File di testo, Immagine PNG, Immagine JPEG o File Markdown crea il file direttamente nell’elenco, con il nome pronto da modificare.
+- **Nuovo** › Cartella, File di testo, Immagine PNG, Immagine JPEG o File Markdown crea l’elemento direttamente nell’elenco, con il nome pronto da modificare: Invio mantiene il nome ed Esc annulla l’elemento. In un cloud o su un server, **Nuovo** › ha solo Cartella.
+- Lo stesso **Nuovo** › si trova nel menu di uno spazio vuoto dell’elenco e, nell’albero, nel menu di una cartella, di un volume o di una connessione cloud, dove crea l’elemento dentro la cartella cliccata. L’elenco lascia sempre uno spazio vuoto dopo l’ultimo elemento, così anche una cartella piena ha ancora un punto dove cliccare.
 - Gli elementi tagliati appaiono attenuati finché non vengono incollati, come in Windows.
 - Copia e spostamento con avanzamento, pausa e verifica. Se il nome esiste già: sostituire, unire le cartelle, conservare entrambi o ignorare.
 - Copie, spostamenti ed eliminazioni avvengono contemporaneamente, come in Windows 11: una riga per ciascuno nella finestra di avanzamento, con **Pausa** e **Annulla** propri. Un’operazione su elementi che un’altra sta usando attende il proprio turno e parte da sola.

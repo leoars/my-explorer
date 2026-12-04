@@ -47,8 +47,8 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### File operations
 
 - Command bar with **New**, **Cut**, **Copy**, **Paste**, **Rename**, **Share** and **Delete**.
-- **New folder** creates the folder right in the list, with its name ready to edit: Enter keeps the name and Esc cancels the folder.
-- **New** › Text File, PNG Image, JPEG Image or Markdown File creates the file right in the list, with its name ready to edit.
+- **New** › Folder, Text File, PNG Image, JPEG Image or Markdown File creates the item right in the list, with its name ready to edit: Enter keeps the name and Esc cancels the item. In a cloud or on a server, **New** › has only Folder.
+- The same **New** › is in the menu of an empty spot of the list and, in the tree, in the menu of a folder, a volume or a cloud connection, where it creates the item inside the folder clicked. The list always leaves a blank space after the last item, so a full folder still has a spot to click.
 - Cut items look dimmed until they are pasted, as in Windows.
 - Copy and move with progress, pause and verification. If the name already exists: replace, merge folders, keep both or skip.
 - Copies, moves and deletions run at the same time, as in Windows 11: one row each in the progress window, with its own **Pause** and **Cancel**. An operation on items another one is using waits its turn and starts by itself.

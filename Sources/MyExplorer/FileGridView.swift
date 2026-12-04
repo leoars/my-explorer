@@ -168,15 +168,25 @@ final class FileGridView: NSCollectionView, @preconcurrency NSServicesMenuReques
 
     /// The size the grid has to have for everything in it to be reachable by scrolling.
     private var neededSize: NSSize {
-        let content = currentGeometry.contentSize, port = enclosingScrollView?.contentSize ?? .zero
+        let content = paddedContentSize, port = enclosingScrollView?.contentSize ?? .zero
         return NSSize(width: max(content.width, port.width), height: max(content.height, port.height))
+    }
+
+    /// The contents with an empty band after the last line, as deep as one item, in the direction
+    /// the grid scrolls: a grid that fills the window keeps an empty place to click for the
+    /// folder's own menu (New, Paste...), to clear the selection or to drop into the folder.
+    var paddedContentSize: NSSize {
+        let geometry = currentGeometry, content = geometry.contentSize
+        guard geometry.count > 0 else { return content }
+        return geometry.flow == .rows ? NSSize(width: content.width, height: content.height + geometry.cell.height)
+                                      : NSSize(width: content.width + geometry.cell.width, height: content.height)
     }
 
     // With a layout of its own the collection view takes the height of its contents but keeps
     // the width of the scroll view, so in the modes that scroll sideways nothing beyond the
     // first screenful could be reached. The grid keeps its own size right, here and in layout().
     override func setFrameSize(_ newSize: NSSize) {
-        let content = currentGeometry.contentSize
+        let content = paddedContentSize
         super.setFrameSize(NSSize(width: max(newSize.width, content.width), height: max(newSize.height, content.height)))
     }
 
