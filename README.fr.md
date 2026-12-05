@@ -21,7 +21,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Navigation
 
 - Arborescence des dossiers avec Dossier personnel, Bureau, Documents, Téléchargements, Images, Musique, Vidéos, Ce Mac, Volumes, Stockage cloud, Recherches enregistrées, iPhone et iPad et Corbeille.
-- **Favoris** et **Récents** occupent chacun une ligne dans l’arborescence et ouvrent leurs dossiers dans la liste, comme l’Accès rapide de Windows 11. La liste peut être triée par colonne ou garder l’ordre du groupe, et les favoris se réordonnent en les faisant glisser dans la liste. Les dossiers cloud peuvent aussi être des favoris.
+- **Favoris** et **Récents** occupent chacun une ligne dans l’arborescence et ouvrent leurs dossiers dans la liste. La liste peut être triée par colonne ou garder l’ordre du groupe, et les favoris se réordonnent en les faisant glisser dans la liste. Les dossiers cloud peuvent aussi être des favoris.
 - Une section **Tags** dans l’arborescence, avec les couleurs du système et les étiquettes déjà vues : un clic cherche sur le Mac les éléments portant cette étiquette.
 - Des onglets, chacun avec son historique, sa sélection, son tri et son filtre. Le bouton de nouvel onglet se trouve juste après le dernier.
 - Plusieurs fenêtres : **Fichier › Nouvelle fenêtre** (⌘N) ou le menu de l’icône du Dock ouvre une autre fenêtre sur le dossier de la fenêtre au premier plan, avec ses propres onglets.
@@ -37,7 +37,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - En Grandes icônes et en Galerie, les photos et les vidéos s’affichent sous forme de vignettes.
 - **Trier** par nom, date de modification, type ou taille, par ordre croissant ou décroissant.
 - En Détails, faites glisser les en-têtes pour modifier l’ordre ou la largeur des colonnes.
-- **Regrouper par** nom, type, date de modification, taille ou étiquette, en Détails et dans les affichages en icônes, avec les groupes de l’Explorateur de fichiers de Windows 11 (Aujourd’hui, Hier, Plus tôt cette semaine…). Les groupes se replient d’un clic, et le choix est mémorisé pour chaque dossier.
+- **Regrouper par** nom, type, date de modification, taille ou étiquette, en Détails et dans les affichages en icônes, avec des groupes de dates (Aujourd’hui, Hier, Plus tôt cette semaine…). Les groupes se replient d’un clic, et le choix est mémorisé pour chaque dossier.
 - Les couleurs des étiquettes du Finder apparaissent à côté du nom dans la liste et sous les icônes.
 - **Coup d’œil** avec la barre d’espace, comme dans le Finder.
 - **Éléments masqués** et **Extensions de noms de fichiers** dans le menu Affichage.
@@ -49,9 +49,9 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Barre de commandes avec **Nouveau**, **Couper**, **Copier**, **Coller**, **Renommer**, **Partager** et **Supprimer**.
 - **Nouveau** › Dossier, Fichier texte, Image PNG, Image JPEG ou Fichier Markdown crée l’élément directement dans la liste, avec le nom prêt à être modifié : Entrée garde le nom et Échap annule l’élément. Dans un cloud ou sur un serveur, **Nouveau** › ne propose que Dossier.
 - Le même **Nouveau** › se trouve dans le menu d’un espace vide de la liste et, dans l’arborescence, dans le menu d’un dossier, d’un volume ou d’une connexion cloud, où il crée l’élément dans le dossier cliqué. La liste laisse toujours un espace vide après le dernier élément, pour qu’un dossier plein ait encore un endroit où cliquer.
-- Les éléments coupés apparaissent estompés jusqu’à ce qu’ils soient collés, comme dans Windows.
+- Les éléments coupés apparaissent estompés jusqu’à ce qu’ils soient collés.
 - Copie et déplacement avec progression, pause et vérification. Si le nom existe déjà : remplacer, fusionner les dossiers, conserver les deux ou ignorer.
-- Les copies, déplacements et suppressions s’exécutent en même temps, comme dans Windows 11 : une ligne pour chacun dans la fenêtre de progression, avec ses propres boutons **Pause** et **Annuler**. Une opération sur des éléments qu’une autre utilise attend son tour et démarre seule.
+- Les copies, déplacements et suppressions s’exécutent en même temps : une ligne pour chacun dans la fenêtre de progression, avec ses propres boutons **Pause** et **Annuler**. Une opération sur des éléments qu’une autre utilise attend son tour et démarre seule.
 - **Annuler** pour un maximum de 20 copies, déplacements et suppressions de la session.
 - Renommage sur place avec F2 ou par un second clic lent sur le nom. Avec plusieurs éléments sélectionnés, renommage de tous à la fois, comme dans le Finder : remplacer du texte, ajouter du texte ou numéroter, avec un aperçu.
 - **Dupliquer** et **Créer un raccourci**, qui crée un alias du Finder à côté de l’élément.

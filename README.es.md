@@ -21,7 +21,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Navegación
 
 - Árbol de carpetas con Carpeta personal, Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos, Este Mac, Volúmenes, Almacenamiento en la nube, Búsquedas guardadas, iPhone y iPad y Papelera.
-- **Favoritas** y **Recientes** ocupan una fila cada una en el árbol y abren sus carpetas en la lista, como el Acceso rápido de Windows 11. La lista se puede ordenar por columna o dejar en el orden del grupo, y las favoritas se ordenan arrastrándolas en la lista. Las carpetas de la nube también pueden ser favoritas.
+- **Favoritas** y **Recientes** ocupan una fila cada una en el árbol y abren sus carpetas en la lista. La lista se puede ordenar por columna o dejar en el orden del grupo, y las favoritas se ordenan arrastrándolas en la lista. Las carpetas de la nube también pueden ser favoritas.
 - Sección **Etiquetas** en el árbol, con los colores del sistema y las etiquetas ya vistas: un clic busca en el Mac los elementos con esa etiqueta.
 - Pestañas, cada una con su propio historial, selección, orden y filtro. El botón de nueva pestaña queda justo después de la última.
 - Varias ventanas: **Archivo › Nueva ventana** (⌘N) o el menú del icono en el Dock abre otra ventana en la carpeta de la ventana del frente, con sus propias pestañas.
@@ -37,7 +37,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - En Iconos grandes y en Galería, las fotos y los vídeos aparecen con miniatura.
 - **Ordenar** por nombre, fecha de modificación, tipo o tamaño, en orden ascendente o descendente.
 - En Detalles, arrastra las cabeceras para cambiar el orden o el ancho de las columnas.
-- **Agrupar por** nombre, tipo, fecha de modificación, tamaño o etiqueta, en Detalles y en las vistas de iconos, con los grupos del Explorador de archivos de Windows 11 (Hoy, Ayer, Antes en esta semana…). Los grupos se contraen con un clic, y la elección se guarda por carpeta.
+- **Agrupar por** nombre, tipo, fecha de modificación, tamaño o etiqueta, en Detalles y en las vistas de iconos, con grupos de fechas (Hoy, Ayer, Antes en esta semana…). Los grupos se contraen con un clic, y la elección se guarda por carpeta.
 - Los colores de las etiquetas del Finder aparecen junto al nombre en la lista y debajo de los iconos.
 - **Vista rápida** con la barra espaciadora, como en el Finder.
 - **Elementos ocultos** y **Extensiones de nombre de archivo** en el menú Ver.
@@ -49,9 +49,9 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Barra de comandos con **Nuevo**, **Cortar**, **Copiar**, **Pegar**, **Cambiar nombre**, **Compartir** y **Eliminar**.
 - **Nuevo** › Carpeta, Archivo de texto, Imagen PNG, Imagen JPEG o Archivo Markdown crea el elemento directamente en la lista, con el nombre listo para editar: Intro mantiene el nombre y Esc cancela el elemento. En una nube o en un servidor, **Nuevo** › solo tiene Carpeta.
 - El mismo **Nuevo** › está en el menú de un espacio vacío de la lista y, en el árbol, en el menú de una carpeta, un volumen o una conexión de nube, donde crea el elemento dentro de la carpeta en la que se hizo clic. La lista siempre deja un espacio vacío después del último elemento, para que una carpeta llena todavía tenga dónde hacer clic.
-- Los elementos cortados se ven atenuados hasta que se pegan, como en Windows.
+- Los elementos cortados se ven atenuados hasta que se pegan.
 - Copiar y mover con progreso, pausa y verificación. Si el nombre ya existe: reemplazar, combinar carpetas, conservar ambos u omitir.
-- Las copias, los traslados y las eliminaciones se ejecutan a la vez, como en Windows 11: una fila para cada uno en la ventana de progreso, con su propio **Pausar** y **Cancelar**. Una operación sobre elementos que otra está usando espera su turno y empieza sola.
+- Las copias, los traslados y las eliminaciones se ejecutan a la vez: una fila para cada uno en la ventana de progreso, con su propio **Pausar** y **Cancelar**. Una operación sobre elementos que otra está usando espera su turno y empieza sola.
 - **Deshacer** para hasta 20 copias, traslados y eliminaciones de la sesión.
 - Cambiar el nombre en el propio lugar con F2 o con un segundo clic lento sobre el nombre. Con varios elementos seleccionados, cambiar el nombre de todos a la vez, como en el Finder: reemplazar texto, añadir texto o numerarlos, con vista previa.
 - **Duplicar** y **Crear acceso directo**, que crea un alias del Finder junto al elemento.

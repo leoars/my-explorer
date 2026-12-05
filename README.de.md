@@ -21,7 +21,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Navigation
 
 - Ordnerbaum mit Benutzerordner, Schreibtisch, Dokumente, Downloads, Bilder, Musik, Videos, Dieser Mac, Volumes, Cloud-Speicher, Gesicherte Suchen, iPhone und iPad sowie Papierkorb.
-- **Favoriten** und **Zuletzt geöffnet** belegen im Baum je eine Zeile und öffnen ihre Ordner in der Liste, wie der Schnellzugriff in Windows 11. Die Liste lässt sich nach Spalten sortieren oder in der Reihenfolge der Gruppe lassen, und Favoriten werden durch Ziehen in der Liste geordnet. Auch Cloud-Ordner können Favoriten sein.
+- **Favoriten** und **Zuletzt geöffnet** belegen im Baum je eine Zeile und öffnen ihre Ordner in der Liste. Die Liste lässt sich nach Spalten sortieren oder in der Reihenfolge der Gruppe lassen, und Favoriten werden durch Ziehen in der Liste geordnet. Auch Cloud-Ordner können Favoriten sein.
 - Ein Bereich **Tags** im Baum, mit den Systemfarben und den bereits gesehenen Tags: Ein Klick sucht auf dem Mac nach den Objekten mit diesem Tag.
 - Tabs, jeder mit eigenem Verlauf, eigener Auswahl, Sortierung und eigenem Filter. Die Taste für einen neuen Tab steht direkt hinter dem letzten Tab.
 - Mehrere Fenster: **Datei › Neues Fenster** (⌘N) oder das Menü des Dock-Symbols öffnet ein weiteres Fenster im Ordner des vorderen Fensters, mit eigenen Tabs.
@@ -37,7 +37,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - In „Große Symbole“ und in der Galerie erscheinen Fotos und Videos als Miniaturen.
 - **Sortieren** nach Name, Änderungsdatum, Typ oder Größe, aufsteigend oder absteigend.
 - In „Details“ änderst du durch Ziehen der Spaltenköpfe die Reihenfolge oder die Breite der Spalten.
-- **Gruppieren nach** Name, Typ, Änderungsdatum, Größe oder Tag, in „Details“ und in den Symbolansichten, mit den Gruppen des Datei-Explorers von Windows 11 (Heute, Gestern, Anfang dieser Woche…). Gruppen lassen sich mit einem Klick zuklappen, und die Wahl wird pro Ordner gespeichert.
+- **Gruppieren nach** Name, Typ, Änderungsdatum, Größe oder Tag, in „Details“ und in den Symbolansichten, mit Datumsgruppen (Heute, Gestern, Anfang dieser Woche…). Gruppen lassen sich mit einem Klick zuklappen, und die Wahl wird pro Ordner gespeichert.
 - Die Farben der Finder-Tags erscheinen neben dem Namen in der Liste und unter den Symbolen.
 - **Übersicht** mit der Leertaste, wie im Finder.
 - **Ausgeblendete Elemente** und **Dateinamenerweiterungen** im Menü „Ansicht“.
@@ -49,9 +49,9 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Befehlsleiste mit **Neu**, **Ausschneiden**, **Kopieren**, **Einfügen**, **Umbenennen**, **Teilen** und **Löschen**.
 - **Neu** › Ordner, Textdatei, PNG-Bild, JPEG-Bild oder Markdown-Datei legt das Objekt direkt in der Liste an, mit bearbeitbarem Namen: Eingabe behält den Namen, Esc verwirft das Objekt. In einer Cloud oder auf einem Server bietet **Neu** › nur Ordner.
 - Dasselbe **Neu** › steht im Menü einer leeren Stelle der Liste und in der Seitenleiste im Menü eines Ordners, eines Volumes oder einer Cloud-Verbindung, wo es das Objekt im angeklickten Ordner anlegt. Die Liste lässt nach dem letzten Objekt immer etwas Platz frei, damit man auch in einem vollen Ordner noch eine freie Stelle anklicken kann.
-- Ausgeschnittene Objekte erscheinen abgeblendet, bis sie eingefügt werden, wie in Windows.
+- Ausgeschnittene Objekte erscheinen abgeblendet, bis sie eingefügt werden.
 - Kopieren und Bewegen mit Fortschritt, Pause und Überprüfung. Wenn der Name bereits vorhanden ist: ersetzen, Ordner zusammenführen, beide behalten oder überspringen.
-- Kopier-, Verschiebe- und Löschvorgänge laufen gleichzeitig, wie in Windows 11: je eine Zeile im Fortschrittsfenster, mit eigenem **Anhalten** und **Abbrechen**. Ein Vorgang an Objekten, die ein anderer gerade verwendet, wartet und startet von selbst.
+- Kopier-, Verschiebe- und Löschvorgänge laufen gleichzeitig: je eine Zeile im Fortschrittsfenster, mit eigenem **Anhalten** und **Abbrechen**. Ein Vorgang an Objekten, die ein anderer gerade verwendet, wartet und startet von selbst.
 - **Rückgängig** für bis zu 20 Kopier-, Verschiebe- und Löschvorgänge der Sitzung.
 - Umbenennen an Ort und Stelle mit F2 oder mit einem langsamen zweiten Klick auf den Namen. Sind mehrere Objekte ausgewählt, benennst du alle auf einmal um, wie im Finder: Text ersetzen, Text hinzufügen oder nummerieren, mit Vorschau.
 - **Duplizieren** und **Verknüpfung erstellen**, das neben dem Objekt einen Finder-Alias anlegt.

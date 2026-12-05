@@ -21,7 +21,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Navegação
 
 - Árvore de pastas com Pasta pessoal, Área de Trabalho, Documentos, Downloads, Imagens, Música, Vídeos, Este Mac, Volumes, Armazenamento em nuvem, Buscas salvas, iPhone e iPad e Lixeira.
-- **Favoritas** e **Recentes** ocupam uma linha cada na árvore e abrem as pastas na lista, como o Acesso rápido do Windows 11. A lista pode ser ordenada por coluna ou ficar na ordem do grupo, e as favoritas são postas em ordem arrastando na lista. Pastas da nuvem também podem ser favoritas.
+- **Favoritas** e **Recentes** ocupam uma linha cada na árvore e abrem as pastas na lista. A lista pode ser ordenada por coluna ou ficar na ordem do grupo, e as favoritas são postas em ordem arrastando na lista. Pastas da nuvem também podem ser favoritas.
 - Seção **Etiquetas** na árvore, com as cores do sistema e as etiquetas já vistas: um clique procura no Mac os itens daquela etiqueta.
 - Abas, cada uma com histórico, seleção, ordenação e filtro próprios. O botão de nova aba fica logo depois da última.
 - Várias janelas: **Arquivo › Nova janela** (⌘N) ou o menu do ícone no Dock abre outra janela na pasta da janela da frente, com abas próprias.
@@ -37,7 +37,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Em Ícones grandes e na Galeria, fotos e vídeos aparecem com miniatura.
 - **Classificar** por nome, data de modificação, tipo ou tamanho, em ordem crescente ou decrescente.
 - Em Detalhes, arraste os cabeçalhos para mudar a ordem ou a largura das colunas.
-- **Agrupar por** nome, tipo, data de modificação, tamanho ou etiqueta, em Detalhes e nos ícones, com os grupos do Explorador do Windows 11 (Hoje, Ontem, Mais cedo nesta semana…). Os grupos recolhem com um clique, e a escolha fica guardada por pasta.
+- **Agrupar por** nome, tipo, data de modificação, tamanho ou etiqueta, em Detalhes e nos ícones, com grupos de datas (Hoje, Ontem, Mais cedo nesta semana…). Os grupos recolhem com um clique, e a escolha fica guardada por pasta.
 - As cores das etiquetas do Finder aparecem ao lado do nome na lista e embaixo dos ícones.
 - **Visualização Rápida** na barra de espaço, como no Finder.
 - **Itens ocultos** e **Extensões de nomes de arquivo** no menu Exibir.
@@ -49,9 +49,9 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Barra de comandos com **Novo**, **Recortar**, **Copiar**, **Colar**, **Renomear**, **Compartilhar** e **Excluir**.
 - **Novo** › Pasta, Arquivo de texto, Imagem PNG, Imagem JPEG ou Arquivo Markdown cria o item direto na lista, com o nome pronto para editar: Enter mantém o nome e Esc cancela o item. Numa nuvem ou num servidor, **Novo** › tem só Pasta.
 - O mesmo **Novo** › está no menu de um lugar vazio da lista e, na árvore, no menu de uma pasta, de um volume ou de uma conexão de nuvem, onde cria o item dentro da pasta clicada. A lista sempre deixa um espaço vazio depois do último item, para que uma pasta cheia ainda tenha onde clicar.
-- Itens recortados ficam esmaecidos até serem colados, como no Windows.
+- Itens recortados ficam esmaecidos até serem colados.
 - Copiar e mover com progresso, pausa e verificação. Se o nome já existir: substituir, mesclar pastas, manter ambos ou ignorar.
-- Cópias, movimentações e exclusões rodam ao mesmo tempo, como no Windows 11: uma linha para cada uma na janela de progresso, com **Pausar** e **Cancelar** próprios. Uma operação sobre itens que outra está usando espera a vez e começa sozinha.
+- Cópias, movimentações e exclusões rodam ao mesmo tempo: uma linha para cada uma na janela de progresso, com **Pausar** e **Cancelar** próprios. Uma operação sobre itens que outra está usando espera a vez e começa sozinha.
 - **Desfazer** para até 20 cópias, movimentações e exclusões da sessão.
 - Renomear no próprio lugar com F2 ou com um segundo clique lento no nome. Com vários itens selecionados, renomear todos de uma vez, como no Finder: substituir texto, acrescentar texto ou numerar, com prévia.
 - **Duplicar** e **Criar atalho**, que cria um atalho do Finder ao lado do item.

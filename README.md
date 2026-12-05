@@ -21,7 +21,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### Navigation
 
 - Folder tree with Home, Desktop, Documents, Downloads, Pictures, Music, Videos, This Mac, Volumes, Cloud storage, Saved searches, iPhone and iPad, and Trash.
-- **Favorites** and **Recent** take one row each in the tree and open their folders in the list, like Quick access in Windows 11. The list can be sorted by column or kept in the group's order, and favorites are put in order by dragging them in the list. Cloud folders can be favorites too.
+- **Favorites** and **Recent** take one row each in the tree and open their folders in the list. The list can be sorted by column or kept in the group's order, and favorites are put in order by dragging them in the list. Cloud folders can be favorites too.
 - A **Tags** section in the tree, with the system colours and the tags already seen: a click searches the Mac for the items with that tag.
 - Tabs, each with its own history, selection, sorting and filter. The new tab button sits right after the last tab.
 - Several windows: **File › New window** (⌘N) or the menu of the Dock icon opens another window on the folder in front, with tabs of its own.
@@ -37,7 +37,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - In Large icons and Gallery, photos and videos appear as thumbnails.
 - **Sort** by name, date modified, type or size, in ascending or descending order.
 - In Details, drag the headers to change the order or width of the columns.
-- **Group by** name, type, date modified, size or tag, in Details and the icon views, with the groups of the Windows 11 File Explorer (Today, Yesterday, Earlier this week…). Groups collapse with a click, and the choice is kept per folder.
+- **Group by** name, type, date modified, size or tag, in Details and the icon views, with date groups (Today, Yesterday, Earlier this week…). Groups collapse with a click, and the choice is kept per folder.
 - Finder tag colours appear next to the name in the list and under the icons.
 - **Quick Look** on the space bar, as in the Finder.
 - **Hidden items** and **File name extensions** in the View menu.
@@ -49,9 +49,9 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - Command bar with **New**, **Cut**, **Copy**, **Paste**, **Rename**, **Share** and **Delete**.
 - **New** › Folder, Text File, PNG Image, JPEG Image or Markdown File creates the item right in the list, with its name ready to edit: Enter keeps the name and Esc cancels the item. In a cloud or on a server, **New** › has only Folder.
 - The same **New** › is in the menu of an empty spot of the list and, in the tree, in the menu of a folder, a volume or a cloud connection, where it creates the item inside the folder clicked. The list always leaves a blank space after the last item, so a full folder still has a spot to click.
-- Cut items look dimmed until they are pasted, as in Windows.
+- Cut items look dimmed until they are pasted.
 - Copy and move with progress, pause and verification. If the name already exists: replace, merge folders, keep both or skip.
-- Copies, moves and deletions run at the same time, as in Windows 11: one row each in the progress window, with its own **Pause** and **Cancel**. An operation on items another one is using waits its turn and starts by itself.
+- Copies, moves and deletions run at the same time: one row each in the progress window, with its own **Pause** and **Cancel**. An operation on items another one is using waits its turn and starts by itself.
 - **Undo** for up to 20 copies, moves and deletions in the session.
 - Rename in place with F2 or with a slow second click on the name. With several items selected, rename them all at once, as in the Finder: replace text, add text or number them, with a preview.
 - **Duplicate** and **Make Shortcut**, which creates a Finder alias next to the item.

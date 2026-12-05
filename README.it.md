@@ -21,7 +21,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 ### Navigazione
 
 - Albero delle cartelle con Cartella personale, Scrivania, Documenti, Download, Immagini, Musica, Video, Questo Mac, Volumi, Archiviazione cloud, Ricerche salvate, iPhone e iPad e Cestino.
-- **Preferite** e **Recenti** occupano una riga ciascuna nell’albero e aprono le loro cartelle nell’elenco, come l’Accesso rapido di Windows 11. L’elenco si può ordinare per colonna o lasciare nell’ordine del gruppo, e le preferite si riordinano trascinandole nell’elenco. Anche le cartelle cloud possono essere preferite.
+- **Preferite** e **Recenti** occupano una riga ciascuna nell’albero e aprono le loro cartelle nell’elenco. L’elenco si può ordinare per colonna o lasciare nell’ordine del gruppo, e le preferite si riordinano trascinandole nell’elenco. Anche le cartelle cloud possono essere preferite.
 - Una sezione **Tag** nell’albero, con i colori del sistema e i tag già visti: un clic cerca sul Mac gli elementi con quel tag.
 - Schede, ciascuna con cronologia, selezione, ordinamento e filtro propri. Il pulsante per una nuova scheda si trova subito dopo l’ultima.
 - Più finestre: **File › Nuova finestra** (⌘N) o il menu dell’icona nel Dock apre un’altra finestra sulla cartella della finestra in primo piano, con le proprie schede.
@@ -37,7 +37,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - In Icone grandi e nella Galleria, foto e video compaiono con la miniatura.
 - **Ordina** per nome, data di modifica, tipo o dimensioni, in ordine crescente o decrescente.
 - In Dettagli, trascina le intestazioni per cambiare l’ordine o la larghezza delle colonne.
-- **Raggruppa per** nome, tipo, data di modifica, dimensioni o tag, in Dettagli e nelle viste a icone, con i gruppi di Esplora file di Windows 11 (Oggi, Ieri, All’inizio della settimana…). I gruppi si comprimono con un clic, e la scelta resta salvata per ogni cartella.
+- **Raggruppa per** nome, tipo, data di modifica, dimensioni o tag, in Dettagli e nelle viste a icone, con gruppi di date (Oggi, Ieri, All’inizio della settimana…). I gruppi si comprimono con un clic, e la scelta resta salvata per ogni cartella.
 - I colori dei tag del Finder compaiono accanto al nome nell’elenco e sotto le icone.
 - **Visualizzazione rapida** con la barra spaziatrice, come nel Finder.
 - **Elementi nascosti** ed **Estensioni nomi file** nel menu Visualizza.
@@ -49,9 +49,9 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - Barra dei comandi con **Nuovo**, **Taglia**, **Copia**, **Incolla**, **Rinomina**, **Condividi** ed **Elimina**.
 - **Nuovo** › Cartella, File di testo, Immagine PNG, Immagine JPEG o File Markdown crea l’elemento direttamente nell’elenco, con il nome pronto da modificare: Invio mantiene il nome ed Esc annulla l’elemento. In un cloud o su un server, **Nuovo** › ha solo Cartella.
 - Lo stesso **Nuovo** › si trova nel menu di uno spazio vuoto dell’elenco e, nell’albero, nel menu di una cartella, di un volume o di una connessione cloud, dove crea l’elemento dentro la cartella cliccata. L’elenco lascia sempre uno spazio vuoto dopo l’ultimo elemento, così anche una cartella piena ha ancora un punto dove cliccare.
-- Gli elementi tagliati appaiono attenuati finché non vengono incollati, come in Windows.
+- Gli elementi tagliati appaiono attenuati finché non vengono incollati.
 - Copia e spostamento con avanzamento, pausa e verifica. Se il nome esiste già: sostituire, unire le cartelle, conservare entrambi o ignorare.
-- Copie, spostamenti ed eliminazioni avvengono contemporaneamente, come in Windows 11: una riga per ciascuno nella finestra di avanzamento, con **Pausa** e **Annulla** propri. Un’operazione su elementi che un’altra sta usando attende il proprio turno e parte da sola.
+- Copie, spostamenti ed eliminazioni avvengono contemporaneamente: una riga per ciascuno nella finestra di avanzamento, con **Pausa** e **Annulla** propri. Un’operazione su elementi che un’altra sta usando attende il proprio turno e parte da sola.
 - **Annulla** per un massimo di 20 copie, spostamenti ed eliminazioni della sessione.
 - Rinomina sul posto con F2 o con un secondo clic lento sul nome. Con più elementi selezionati, li rinomina tutti in una volta, come nel Finder: sostituire testo, aggiungere testo o numerarli, con anteprima.
 - **Duplica** e **Crea collegamento**, che crea un alias del Finder accanto all’elemento.
