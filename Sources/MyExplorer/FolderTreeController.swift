@@ -718,6 +718,11 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
         trackDragHover(info)
+        if (item as? FolderNode) === trashRoot {
+            guard !trashCandidates(info).isEmpty else { return [] }
+            outlineView.setDropItem(trashRoot, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .move
+        }
         if (item as? FolderNode) === favoritesRoot {
             // Folders dropped on the group are added at the end (a copy of the shortcut, never of
             // the folder); the favorites are put in order in the list.
@@ -733,6 +738,13 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
                                   allowed: FileDrop.allowedOperations(for: info))
     }
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        if (item as? FolderNode) === trashRoot {
+            let urls = trashCandidates(info)
+            guard !urls.isEmpty else { return false }
+            FileCommands.shared.claim(outlineView.window?.windowController as? ExplorerWindowController)
+            FileCommands.shared.trash(urls.map { FileEntry(url: $0, name: $0.lastPathComponent, isDirectory: $0.hasDirectoryPath) })
+            return true
+        }
         if (item as? FolderNode) === favoritesRoot {
             let shortcuts = ExplorerStyle.folderShortcuts
             let folders = favoriteCandidates(info).filter { !shortcuts.isFavorite($0) }
@@ -745,6 +757,16 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard action == .copy || action == .move else { return false }
         FileCommands.shared.claim(outlineView.window?.windowController as? ExplorerWindowController)
         return FileCommands.shared.transfer(urls, to: node.url, move: action == .move)
+    }
+
+    private func trashCandidates(_ info: any NSDraggingInfo) -> [URL] {
+        guard let source = info.draggingSource as? NSView,
+              let browser = source.window?.windowController as? ExplorerWindowController,
+              source === browser.table || source === browser.grid,
+              info.draggingSourceOperationMask.contains(.move) else { return [] }
+        let urls = FileClipboard.readURLs(from: info.draggingPasteboard, allowPrivateLocalReferences: true)
+        guard urls.allSatisfy({ $0.isFileURL && !$0.explorerIsRoot && !browser.tree.isPlace($0) }) else { return [] }
+        return urls
     }
 
     /// The dragged items that can be favorites: folders of this Mac.

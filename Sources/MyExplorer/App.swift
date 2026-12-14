@@ -5440,8 +5440,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             button.performClick(nil)
         }
+        let tree = browser.tree.outline
+        guard let trashRow = (0..<tree.numberOfRows).first(where: {
+            (tree.item(atRow: $0) as? FolderNode)?.url.scheme == "myexplorer-trash"
+        }), let trashNode = tree.item(atRow: trashRow) else { throw SmokeFailure.failed("Missing Trash in sidebar") }
         func remove() async throws {
-            commands.trash([FileEntry(url: file, name: file.lastPathComponent, isDirectory: false)])
+            try await waitForCondition("file listed for dragging") { browser.visibleEntries.contains { $0.name == file.lastPathComponent } }
+            guard let row = (0..<browser.table.numberOfRows).first(where: { browser.entry(atRow: $0)?.name == file.lastPathComponent }),
+                  let writer = browser.tableView(browser.table, pasteboardWriterForRow: row) else { throw SmokeFailure.failed("Missing drag source") }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            guard board.writeObjects([writer]) else { throw SmokeFailure.failed("Missing dragged file") }
+            let drag = SmokeDraggingInfo(pasteboard: board, window: browser.window, source: browser.table)
+            let onItem = NSOutlineViewDropOnItemIndex
+            guard browser.tree.outlineView(tree, validateDrop: drag, proposedItem: trashNode, proposedChildIndex: onItem) == .move,
+                  browser.tree.outlineView(tree, acceptDrop: drag, item: trashNode, childIndex: onItem) else {
+                throw SmokeFailure.failed("Sidebar Trash rejected the file")
+            }
             try await waitForCondition("delete prompt") { commands.hasPendingDecision }
             try choose("command.delete")
             // The operation may not have started when the button returns, so wait for its result
@@ -5481,10 +5496,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         // Exercise the sidebar and its independent permanent-delete confirmation using only this fixture.
         try await remove()
-        let tree = browser.tree.outline
-        guard let trashRow = (0..<tree.numberOfRows).first(where: {
-            (tree.item(atRow: $0) as? FolderNode)?.url.scheme == "myexplorer-trash"
-        }) else { throw SmokeFailure.failed("Missing Trash in sidebar") }
         tree.selectRowIndexes(IndexSet(integer: trashRow), byExtendingSelection: false)
         guard let trashWindow = NSApp.windows.first(where: { $0.isVisible && $0.title == L10n.text("trash.title") }) else {
             throw SmokeFailure.failed("Missing Trash window")
