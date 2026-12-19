@@ -108,20 +108,33 @@ func drawFace(_ context: CGContext) {
 
     // Cream label sunk into the pocket with "My" in navy, like the My Calc display, so the folder carries the
     // same blue frame and cream face as the other icons of the suite.
-    let window = CGRect(x: 214, y: 430 + stretch * 0.3, width: 596, height: 300 + stretch * 0.4)
-    let bezel = CGPath(roundedRect: window.insetBy(dx: -10, dy: -10), cornerWidth: 46, cornerHeight: 46, transform: nil)
-    context.addPath(bezel); context.setFillColor(color(0x0B2F8A, alpha: 0.85)); context.fillPath()
-    let label = CGPath(roundedRect: window, cornerWidth: 38, cornerHeight: 38, transform: nil)
+    // The label follows the slanted sides of the pocket, so the blue frame is equally thin all around.
+    let frame: CGFloat = 56
+    let top = 350 + frame, bottom = 802 + stretch - frame
+    let slope = (36 + stretch * 0.05) / (357 + stretch)
+    func labelPath(grow: CGFloat, radius: CGFloat) -> CGPath {
+        func inset(_ y: CGFloat) -> CGFloat { 109 + (y - 397) * slope + frame - grow }
+        let path = CGMutablePath(), y0 = top - grow, y1 = bottom + grow
+        let corners = [CGPoint(x: inset(y0), y: y0), CGPoint(x: 1024 - inset(y0), y: y0),
+                       CGPoint(x: 1024 - inset(y1), y: y1), CGPoint(x: inset(y1), y: y1)]
+        path.move(to: CGPoint(x: 512, y: y0))
+        for index in 1...4 { path.addArc(tangent1End: corners[index % 4], tangent2End: corners[(index + 1) % 4], radius: radius) }
+        path.closeSubpath()
+        return path
+    }
+    context.addPath(labelPath(grow: 10, radius: 50)); context.setFillColor(color(0x0B2F8A, alpha: 0.85)); context.fillPath()
+    let label = labelPath(grow: 0, radius: 42)
     fill(context, label, stops: [(0xFFFBF0, 1, 0), (0xF6EEDB, 1, 0.6), (0xE9DDC2, 1, 1)],
-         from: CGPoint(x: window.minX + 80, y: window.minY), to: CGPoint(x: window.maxX - 80, y: window.maxY))
+         from: CGPoint(x: 260, y: top), to: CGPoint(x: 764, y: bottom))
     // The pocket's shade along the top and left of the label.
     context.saveGState()
     context.addPath(label); context.clip()
     context.setLineWidth(26); context.setStrokeColor(color(0x0A1E5C, alpha: 0.22))
-    context.addPath(CGPath(roundedRect: window.offsetBy(dx: 7, dy: 9), cornerWidth: 38, cornerHeight: 38, transform: nil))
+    var shade = CGAffineTransform(translationX: 7, y: 9)
+    context.addPath(label.copy(using: &shade)!)
     context.strokePath()
     context.restoreGState()
-    context.addPath(letteringPath("My", size: 280, baseline: CGPoint(x: 512, y: window.midY + 280 * 0.27)))
+    context.addPath(letteringPath("My", size: 370, baseline: CGPoint(x: 512, y: (top + bottom) / 2 + 370 * 0.27)))
     context.setFillColor(color(0x0B1E5B)); context.fillPath()
 }
 

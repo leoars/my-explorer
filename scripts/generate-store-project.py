@@ -37,7 +37,7 @@ cd "$SRCROOT"
 for strings in Resources/*.lproj/InfoPlist.strings; do
   locale_dir="$(basename "$(dirname "$strings")")"
   mkdir -p "$res/$locale_dir"
-  cp "$strings" "$res/$locale_dir/"
+  sed '/"NSCameraUsageDescription"/d' "$strings" > "$res/$locale_dir/InfoPlist.strings"
 done
 cp Resources/AppIcon.icns LICENSE THIRD_PARTY_NOTICES.md Store/PrivacyInfo.xcprivacy "$res/"
 # Xcode names the package's resource bundle after the folder that holds the package

@@ -220,6 +220,8 @@ public final class DirectorySession {
     }
 
     private func ensureWatching(_ url: URL) {
+        // Inside a ZIP, the folder that holds it: the ZIP changes by being written anew.
+        let url = url.explorerLocalItem.map { url.isFileURL ? $0 : $0.deletingLastPathComponent() } ?? url
         guard url.isFileURL else { if watchedPath != nil { stopWatching() }; return }
         guard observationEnabled, let observer else { return }
         if watchedPath != url.path {

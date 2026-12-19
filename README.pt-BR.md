@@ -56,10 +56,11 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - Renomear no próprio lugar com F2 ou com um segundo clique lento no nome. Com vários itens selecionados, renomear todos de uma vez, como no Finder: substituir texto, acrescentar texto ou numerar, com prévia.
 - **Duplicar** e **Criar atalho**, que cria um atalho do Finder ao lado do item.
 - Ao arrastar, parar sobre uma pasta abre a pasta, e parar sobre outra aba passa para ela.
-- Lixeira na árvore, com **Restaurar**, **Excluir definitivamente…** e **Esvaziar Lixeira…**.
+- Lixeira na árvore, onde você pode soltar arquivos da lista, com **Restaurar**, **Excluir definitivamente…** e **Esvaziar Lixeira…**.
 - Depois de excluir, o item seguinte fica selecionado: basta apertar Del de novo para excluí-lo também. Dá para desligar em Opções.
 - Quando falta permissão para mover uma pasta para a Lixeira, o macOS pede a senha de administrador, como no Finder. Quando quem recusa é a privacidade do macOS (por exemplo, no iCloud Drive sem o Acesso Total ao Disco), o app explica e abre o ajuste.
-- **Compactar para ZIP** e **Extrair ZIP**.
+- **Compactar para ZIP** e **Extrair ZIP**. O ZIP leva o nome do arquivo sem a extensão, e arquivos de mesmo nome vão para o mesmo ZIP.
+- Um ZIP deste Mac abre como pasta, na árvore e na lista: copie, cole, mova, renomeie, crie pastas e exclua dentro dele, com **Desfazer**. Quando você altera um arquivo aberto de um ZIP, o app oferece atualizar o ZIP.
 - Arrastar e soltar dentro do aplicativo, para outros aplicativos e a partir deles.
 - **Propriedades** com caminho e permissões; em um volume, capacidade total, usada e livre. As Propriedades abrem em uma janela própria, que pode ser movida.
 - **Propriedades** de vários itens: quantos são, o tipo e o tamanho total, contando o que há dentro das pastas.

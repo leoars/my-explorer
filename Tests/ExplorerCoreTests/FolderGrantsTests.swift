@@ -25,11 +25,30 @@ struct FolderGrantsTests {
         #expect(FolderGrantStore.covers("/Users/ana", roots: ["/Users/ana/"]))
         #expect(!FolderGrantStore.covers("/Users/anabela", roots: ["/Users/ana"]))
         #expect(!FolderGrantStore.covers("/Users", roots: ["/Users/ana"]))
-        #expect(FolderGrantStore.covers("/Volumes/Disk/x", roots: ["/"]))
-        #expect(FolderGrantStore.covers("/", roots: ["/"]))
+        #expect(!FolderGrantStore.covers("/Volumes/Disk/x", roots: ["/"]))
+        #expect(!FolderGrantStore.covers("/", roots: ["/"]))
         #expect(!FolderGrantStore.covers("/Users/ana", roots: []))
         #expect(FolderGrantStore.covers("/Users/ana/x/../y", roots: ["/Users/ana/y"]))
         #expect(FolderGrantStore.normalized("/private/tmp") == FolderGrantStore.normalized("/tmp"))
+    }
+
+    @Test func startupDiskCannotBeGrantedOrRestored() throws {
+        let (root, defaults, name) = try fixture()
+        defer { cleanUp(root, name) }
+        let disk = URL(fileURLWithPath: "/", isDirectory: true)
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: disk)
+        let bookmark = try PlainBookmarks().bookmark(for: disk)
+        defaults.set([["path": "/", "bookmark": bookmark], ["path": root.path, "bookmark": bookmark]],
+                     forKey: FolderGrantStore.grantsKey)
+        let store = FolderGrantStore(defaults: defaults, bookmarks: PlainBookmarks())
+        #expect(store.grants.count == 1)
+        #expect(throws: CocoaError.self) { try store.add(disk) }
+        #expect(throws: CocoaError.self) { try store.add(alias) }
+        #expect(try store.adopt(disk) == nil)
+        let results = store.resolveAll { _ in Issue.record("Started disk access"); return false }
+        #expect(results.first?.url == nil)
+        #expect(throws: CocoaError.self) { try store.resolve(FolderGrant(path: root.path, bookmark: bookmark)) }
     }
 
     @Test func grantsPersistAndAreRemoved() throws {

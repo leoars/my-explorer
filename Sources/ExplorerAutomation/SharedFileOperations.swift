@@ -30,6 +30,8 @@ public struct OperationScope: Sendable, Equatable {
         reads = reading.map(Self.key); writes = writing.map(Self.key)
     }
     static func key(_ url: URL) -> String {
+        // A place inside a ZIP is the ZIP: every change in it writes the whole file.
+        let url = url.explorerLocalItem ?? url
         guard url.isFileURL else { return url.absoluteString.precomposedStringWithCanonicalMapping.lowercased() }
         // The folders above are resolved (/tmp, /var), the item itself is not: it may be a link.
         let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
@@ -120,6 +122,60 @@ public struct SharedFileOperations: Sendable {
     /// waits for, or refuses, the operations on the same items.
     public func guarded<T: Sendable>(reading: [URL] = [], writing: [URL] = [], _ operation: @Sendable () async throws -> T) async throws -> T {
         try await gate(OperationScope(reading: reading, writing: writing), operation)
+    }
+    /// The same, for what may write a ZIP: the ZIPs written are kept for Undo under `kind`, also when
+    /// the operation fails after writing one.
+    public func changingArchives<T: Sendable>(_ kind: LocalTransferKind, reading: [URL] = [], writing: [URL] = [],
+                                              _ operation: @Sendable (ArchiveJournal) async throws -> T) async throws -> T {
+        try await gate(OperationScope(reading: reading, writing: writing)) {
+            let journal = ArchiveJournal()
+            do {
+                let result = try await operation(journal)
+                await self.localTransfers.record(journal, kind: kind)
+                return result
+            } catch {
+                await self.localTransfers.record(journal, kind: kind)
+                throw error
+            }
+        }
+    }
+    /// Copies and moves between the inside of a ZIP and this Mac or another ZIP, with Undo.
+    public func transferArchive(_ sources: [URL], to folder: URL, move: Bool, report: MoveReport, using transfers: RemoteTransferService,
+                                library: TrashLibrary? = .shared,
+                                resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
+                                progress: (@Sendable (StorageTransferProgress) -> Void)? = nil) async throws -> [URL] {
+        let scope = move ? OperationScope(writing: sources + [folder]) : OperationScope(reading: sources, writing: Self.targets(sources, in: folder))
+        return try await gate(scope) {
+            let work = ArchiveTransfers(remote: transfers, local: self.localTransfers, library: library)
+            if folder.isFileURL {
+                return try await work.copyOut(sources, to: folder, move: move, report: report, resolveConflict: resolveConflict, progress: progress)
+            }
+            guard move else { throw AutomationError.invalidArguments }
+            if sources.allSatisfy(\.isFileURL) {
+                return try await work.moveIn(sources, to: folder, report: report, resolveConflict: resolveConflict, progress: progress)
+            }
+            return try await work.moveBetween(sources, to: folder, report: report, resolveConflict: resolveConflict, progress: progress)
+        }
+    }
+    /// New Folder on a server or in a ZIP.
+    public func makeFolder(in folder: URL, named base: String, using transfers: RemoteTransferService) async throws -> URL {
+        try await gate(OperationScope(writing: [folder])) {
+            let journal = ArchiveJournal()
+            let made = try await transfers.recording(journal).makeFolder(in: folder, named: base)
+            await self.localTransfers.record(journal, kind: .change, creating: made)
+            return made
+        }
+    }
+    /// Escape while naming a folder New Folder made in a ZIP: it goes while still empty.
+    public func discardArchiveFolder(_ folder: URL, using transfers: RemoteTransferService) async throws {
+        try await gate(OperationScope(writing: [folder])) {
+            guard let inside = ArchiveLocation.parse(folder),
+                  try await ArchiveFileSystem(archive: inside.archive).list("/" + inside.key).isEmpty,
+                  try await !self.localTransfers.undoCreation(of: folder) else { return }
+            let journal = ArchiveJournal()
+            _ = try await transfers.recording(journal).delete([folder])
+            await self.localTransfers.record(journal, kind: .trash)
+        }
     }
     private static func targets(_ sources: [URL], in destination: URL) -> [URL] {
         sources.map { destination.appendingPathComponent($0.lastPathComponent) }
@@ -436,9 +492,13 @@ public struct SharedFileOperations: Sendable {
         // Called after in-flight jobs have stopped during orderly application shutdown.
         await localTransfers.clearHistory()
     }
-    public func rename(_ url: URL, to name: String) async throws -> URL {
+    /// `followed`: told of the new place before anything else may touch it.
+    public func rename(_ url: URL, to name: String, followed: @Sendable (URL) async -> Void = { _ in }) async throws -> URL {
         try await gate(OperationScope(writing: [url, url.deletingLastPathComponent().appendingPathComponent(name)])) {
-            try await FileMutationService().rename(url, to: name)
+            let renamed = try await FileMutationService().rename(url, to: name)
+            await self.localTransfers.renamed(url, to: renamed)
+            await followed(renamed)
+            return renamed
         }
     }
     /// Properties' Locked and Comments, under the gate of the item: a copy or move of it under way
@@ -460,7 +520,7 @@ public struct SharedFileOperations: Sendable {
         }
     }
     /// Several items renamed at once, under the gate of the names they leave and take.
-    public func renameBatch(_ plan: BatchRenamePlan) async throws -> [URL] {
+    public func renameBatch(_ plan: BatchRenamePlan, followed: @Sendable () async -> Void = {}) async throws -> [URL] {
         try await gate(OperationScope(writing: plan.changes.map(\.source) + plan.changes.map(\.target))) {
             // Off the actor and the main thread, as single renames are, and not begun once cancelled.
             if Task.isCancelled { throw FileMutationFailure(.cancelled) }
@@ -468,7 +528,10 @@ public struct SharedFileOperations: Sendable {
                 if Task.isCancelled { throw FileMutationFailure(.cancelled) }
                 return try BatchRename.run(plan)
             }
-            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            let renamed = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            for change in plan.changes { await self.localTransfers.renamed(change.source, to: change.target) }
+            await followed()
+            return renamed
         }
     }
     /// Shortcuts next to each item, under the same gate as the other changes to those folders.
@@ -508,6 +571,11 @@ public struct SharedFileOperations: Sendable {
     }
     public func compress(_ urls: [URL], to url: URL) async throws -> URL {
         try await gate(OperationScope(reading: urls, writing: [url])) { try await ArchiveService().compress(urls: urls, to: url) }
+    }
+    /// Into `url` when that ZIP is already there (an entry of the same name is replaced), and into
+    /// a new one otherwise: which of the two is decided when its turn comes.
+    public func compressOrAdd(_ urls: [URL], to url: URL) async throws -> URL {
+        try await changingArchives(.change, reading: urls, writing: [url]) { try await ArchiveService().compressOrAdd(urls: urls, to: url, journal: $0) }
     }
     public func extract(_ url: URL, to destination: URL) async throws -> URL {
         try await gate(OperationScope(reading: [url], writing: [destination])) { try await ArchiveService().extract(archiveURL: url, to: destination) }

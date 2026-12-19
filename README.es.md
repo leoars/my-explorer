@@ -56,10 +56,11 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - Cambiar el nombre en el propio lugar con F2 o con un segundo clic lento sobre el nombre. Con varios elementos seleccionados, cambiar el nombre de todos a la vez, como en el Finder: reemplazar texto, añadir texto o numerarlos, con vista previa.
 - **Duplicar** y **Crear acceso directo**, que crea un alias del Finder junto al elemento.
 - Al arrastrar, detenerse sobre una carpeta la abre, y detenerse sobre otra pestaña pasa a ella.
-- Papelera en el árbol, con **Restaurar**, **Eliminar definitivamente…** y **Vaciar papelera…**.
+- Papelera en el árbol, donde puedes soltar archivos de la lista, con **Restaurar**, **Eliminar definitivamente…** y **Vaciar papelera…**.
 - Después de eliminar, queda seleccionado el elemento siguiente: basta con volver a pulsar Del para eliminarlo también. Se puede desactivar en Opciones.
 - Cuando falta permiso para mover una carpeta a la Papelera, macOS pide la contraseña de administrador, como en el Finder. Cuando quien lo impide es la privacidad de macOS (por ejemplo, en iCloud Drive sin acceso total al disco), la app lo explica y abre el ajuste.
-- **Comprimir en ZIP** y **Extraer ZIP**.
+- **Comprimir en ZIP** y **Extraer ZIP**. El ZIP toma el nombre del archivo sin la extensión, y los archivos con el mismo nombre van al mismo ZIP.
+- Un ZIP de este Mac se abre como carpeta, en el árbol y en la lista: copia, pega, mueve, cambia nombres, crea carpetas y elimina dentro de él, con **Deshacer**. Cuando modificas un archivo abierto desde un ZIP, la app ofrece actualizar el ZIP.
 - Arrastrar y soltar dentro de la aplicación, hacia otras aplicaciones y desde ellas.
 - **Propiedades** con ruta y permisos; en un volumen, capacidad total, usada y libre. Propiedades se abre en una ventana propia, que se puede mover.
 - **Propiedades** de varios elementos: cuántos son, su tipo y el tamaño total, contando lo que hay dentro de las carpetas.

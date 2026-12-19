@@ -242,7 +242,10 @@ final class CloudAccounts {
     func address(for url: URL) -> String {
         if let group = FolderShortcutGroup(url: url) { return group.title }
         if url.scheme == RemoteLocation.scheme && (url.host == nil || url.host == "") { return L10n.text("cloud.title") }
-        guard let location = RemoteLocation.parse(url), let connection = connections.first(where: { $0.id == location.connectionID }) else { return url.isFileURL ? url.path : url.absoluteString }
+        guard let location = RemoteLocation.parse(url), let connection = connections.first(where: { $0.id == location.connectionID }) else {
+            if let inside = ArchiveLocation.parse(url) { return URL(fileURLWithPath: inside.archive.path + "/" + inside.key).path }
+            return url.isFileURL ? url.path : url.absoluteString
+        }
         let base: String
         switch connection.provider {
         case .s3: base = "s3://\(connection.bucket)"
@@ -298,6 +301,7 @@ struct ApplicationDirectoryReader: DirectoryReading {
         }
         if let group = FolderShortcutGroup(url: url) { return try await Self.entries(of: group) }
         if url.isFileURL { return try await DirectoryReader(purpose: purpose).entries(at: url, showHidden: showHidden) }
+        if let inside = ArchiveLocation.parse(url) { return try await ArchiveBrowsing.list(inside, showHidden: showHidden) }
         if await SFTPBrowsing.isSFTP(url) {
             return try await SFTPBrowsing.list(url, showHidden: showHidden, interactive: purpose == .foreground)
         }

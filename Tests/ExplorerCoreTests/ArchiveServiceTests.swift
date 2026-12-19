@@ -219,6 +219,126 @@ final class ArchiveServiceTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
         try assertNoStaging(root)
     }
+
+    // MARK: One ZIP per name, and adding to it
+
+    func testSharedStemOfASelection() {
+        func stem(_ files: String...) -> String? { ArchiveNaming.sharedStem(of: files.map { ($0, false) }) }
+        XCTAssertEqual(stem("Relatório.pdf"), "Relatório")
+        XCTAssertEqual(stem("Relatório.pdf", "Relatório.docx"), "Relatório")
+        XCTAssertEqual(stem("Report.pdf", "REPORT.docx"), "Report")
+        XCTAssertEqual(stem("Relato\u{301}rio.pdf", "Relat\u{F3}rio.docx"), stem("Relato\u{301}rio.pdf"))
+        XCTAssertNil(stem("a.pdf", "b.pdf"))
+        XCTAssertNil(stem())
+        XCTAssertEqual(stem("a.tar.gz"), "a.tar")
+        XCTAssertEqual(stem(".bashrc"), ".bashrc")
+        XCTAssertEqual(stem("Makefile", "Makefile.txt"), "Makefile")
+        XCTAssertEqual(ArchiveNaming.sharedStem(of: [("Projeto 1.2", true)]), "Projeto 1.2")
+        XCTAssertNil(ArchiveNaming.sharedStem(of: [("Projeto 1.2", true), ("Projeto 1.txt", false)]))
+    }
+
+    func testCanHoldRefusesFoldersLinksAndTheItemsThemselves() throws {
+        let root = try fixture(); defer { cleanup(root) }
+        let file = root.appendingPathComponent("a.txt"), zip = root.appendingPathComponent("a.zip")
+        try Data("a".utf8).write(to: file)
+        XCTAssertTrue(ArchiveNaming.canHold([file], in: zip))
+        try Data("z".utf8).write(to: zip)
+        XCTAssertTrue(ArchiveNaming.canHold([file], in: zip))
+        XCTAssertFalse(ArchiveNaming.canHold([file, zip], in: zip))
+        let folder = root.appendingPathComponent("b.zip"), link = root.appendingPathComponent("c.zip")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: zip)
+        XCTAssertFalse(ArchiveNaming.canHold([file], in: folder))
+        XCTAssertFalse(ArchiveNaming.canHold([file], in: link))
+    }
+
+    func testAddKeepsOtherEntriesReplacesTheSameNameAndMergesFolders() async throws {
+        let root = try fixture(); defer { cleanup(root) }
+        let service = ArchiveService(), manager = FileManager.default
+        func write(_ path: String, _ text: String) throws -> URL {
+            let url = root.appendingPathComponent(path)
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+            return url
+        }
+        let pdf = try write("Relatório.pdf", "pdf"), docx = try write("Relatório.docx", "docx")
+        _ = try write("Pasta/velho.txt", "velho"); _ = try write("Pasta/comum.txt", "1")
+        let folder = root.appendingPathComponent("Pasta"), zip = root.appendingPathComponent("Relatório.zip")
+        _ = try await service.compressOrAdd(urls: [pdf, folder], to: zip)
+        XCTAssertEqual(chmod(zip.path, 0o640), 0)
+        XCTAssertEqual(setxattr(zip.path, "test.tag", "x", 1, 0, 0), 0)
+
+        _ = try await service.compressOrAdd(urls: [docx], to: zip)
+        try Data("pdf novo".utf8).write(to: pdf)
+        try manager.removeItem(at: root.appendingPathComponent("Pasta/velho.txt"))
+        _ = try write("Pasta/comum.txt", "2"); _ = try write("Pasta/sub/novo.txt", "novo")
+        _ = try await service.compressOrAdd(urls: [pdf, folder], to: zip)
+
+        let output = root.appendingPathComponent("saida")
+        _ = try await service.extract(archiveURL: zip, to: output)
+        func text(_ path: String) throws -> String { try String(contentsOf: output.appendingPathComponent(path), encoding: .utf8) }
+        XCTAssertEqual(try text("Relatório.pdf"), "pdf novo")
+        XCTAssertEqual(try text("Relatório.docx"), "docx")
+        XCTAssertEqual(try text("Pasta/velho.txt"), "velho")
+        XCTAssertEqual(try text("Pasta/comum.txt"), "2")
+        XCTAssertEqual(try text("Pasta/sub/novo.txt"), "novo")
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: output.path).count, 3)
+        var info = stat()
+        XCTAssertEqual(stat(zip.path, &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o640)
+        XCTAssertEqual(getxattr(zip.path, "test.tag", nil, 0, 0, 0), 1)
+        try assertNoStaging(root)
+    }
+
+    func testAddReplacesAcrossCaseAndKind() async throws {
+        do { try await addAcrossCaseAndKind() } catch let failure as ArchiveFailure { XCTFail("\(failure.reason) \(failure.detail)") }
+    }
+    private func addAcrossCaseAndKind() async throws {
+        let root = try fixture(); defer { cleanup(root) }
+        let first = root.appendingPathComponent("1"), second = root.appendingPathComponent("2"), manager = FileManager.default
+        try manager.createDirectory(at: first.appendingPathComponent("x"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: second, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: first.appendingPathComponent("A.txt"))
+        try Data("in".utf8).write(to: first.appendingPathComponent("x/in.txt"))
+        try Data("new".utf8).write(to: second.appendingPathComponent("a.TXT"))
+        try Data("file".utf8).write(to: second.appendingPathComponent("x"))
+        let zip = root.appendingPathComponent("z.zip"), output = root.appendingPathComponent("out")
+        _ = try await ArchiveService().compress(urls: [first.appendingPathComponent("A.txt"), first.appendingPathComponent("x")], to: zip)
+        _ = try await ArchiveService().add(urls: [second.appendingPathComponent("a.TXT"), second.appendingPathComponent("x")], to: zip)
+        _ = try await ArchiveService().extract(archiveURL: zip, to: output)
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: output.path).sorted(), ["a.TXT", "x"])
+        XCTAssertEqual(try String(contentsOf: output.appendingPathComponent("x"), encoding: .utf8), "file")
+    }
+
+    func testFailedOrCancelledAddLeavesTheArchiveAsItWas() async throws {
+        let root = try fixture(); defer { cleanup(root) }
+        let file = root.appendingPathComponent("a.txt"), zip = root.appendingPathComponent("a.zip")
+        try Data("a".utf8).write(to: file)
+        let service = ArchiveService()
+        _ = try await service.compress(urls: [file], to: zip)
+        let before = try Data(contentsOf: zip)
+
+        await expect(.invalidDestination) { try await service.add(urls: [file, zip], to: zip) }
+        await expect(.limitExceeded) {
+            try await ArchiveService(limits: .init(entries: 1)).add(urls: [root.appendingPathComponent("b.txt")].map { url in
+                try Data("b".utf8).write(to: url); return url
+            }, to: zip)
+        }
+        let large = root.appendingPathComponent("large.dat")
+        XCTAssertTrue(FileManager.default.createFile(atPath: large.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: large); try handle.truncate(atOffset: 400_000_000); try handle.close()
+        let task = Task { try await service.add(urls: [large], to: zip) }
+        while try !FileManager.default.contentsOfDirectory(atPath: root.path).contains(where: { $0.hasPrefix(".my-explorer-archive-") }) { await Task.yield() }
+        task.cancel()
+        await expect(.cancelled) { try await task.value }
+        XCTAssertEqual(try Data(contentsOf: zip), before)
+
+        let broken = root.appendingPathComponent("broken.zip"), junk = Data(repeating: 7, count: 500)
+        try junk.write(to: broken)
+        await expect(.corruptArchive) { try await service.compressOrAdd(urls: [file], to: broken) }
+        XCTAssertEqual(try Data(contentsOf: broken), junk)
+        try assertNoStaging(root)
+    }
 }
 
 private enum ZIPFixture {

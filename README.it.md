@@ -56,10 +56,11 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - Rinomina sul posto con F2 o con un secondo clic lento sul nome. Con più elementi selezionati, li rinomina tutti in una volta, come nel Finder: sostituire testo, aggiungere testo o numerarli, con anteprima.
 - **Duplica** e **Crea collegamento**, che crea un alias del Finder accanto all’elemento.
 - Durante il trascinamento, fermarsi su una cartella la apre, e fermarsi su un’altra scheda passa a quella.
-- Cestino nell’albero, con **Ripristina**, **Elimina definitivamente…** e **Svuota cestino…**.
+- Cestino nell’albero, dove puoi rilasciare i file dell’elenco, con **Ripristina**, **Elimina definitivamente…** e **Svuota cestino…**.
 - Dopo un’eliminazione resta selezionato l’elemento successivo: basta premere di nuovo Del per eliminare anche quello. Si può disattivare nelle Opzioni.
 - Quando manca il permesso di spostare una cartella nel Cestino, macOS chiede la password di amministratore, come nel Finder. Quando è la privacy di macOS a rifiutare (per esempio in iCloud Drive senza accesso completo al disco), l’app lo spiega e apre l’impostazione.
-- **Comprimi in ZIP** ed **Estrai ZIP**.
+- **Comprimi in ZIP** ed **Estrai ZIP**. Lo ZIP prende il nome del file senza l’estensione e i file con lo stesso nome finiscono nello stesso ZIP.
+- Uno ZIP di questo Mac si apre come cartella, nell’albero e nell’elenco: copia, incolla, sposta, rinomina, crea cartelle ed elimina al suo interno, con **Annulla**. Quando modifichi un file aperto da uno ZIP, l’app propone di aggiornare lo ZIP.
 - Trascinamento all’interno dell’app, verso altre applicazioni e da esse.
 - **Proprietà** con percorso e permessi; su un volume, capacità totale, utilizzata e libera. Le Proprietà si aprono in una finestra propria, che si può spostare.
 - **Proprietà** di più elementi: quanti sono, il tipo e la dimensione totale, contando il contenuto delle cartelle.

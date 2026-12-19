@@ -85,6 +85,9 @@ final class AutomationSettingsController: DialogWindowController {
     @objc private func chooseRoot(_ sender: Any?) {
         guard let window else { return }
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
+        #if APP_STORE
+        panel.delegate = SandboxAccess.shared
+        #endif
         panel.beginSheetModal(for: window) { result in
             guard result == .OK, let url = panel.url else { return }
             // In the App Store version the chosen folder becomes a folder grant (Folder Access).

@@ -65,6 +65,22 @@ public protocol RemoteFileSystem: Sendable {
     func delete(_ path: String, recursive: Bool) async throws
     /// Ends the connection; later calls fail.
     func close() async
+    /// A ZIP of this Mac: its links are left out of copies, and names differing only in case are one.
+    var isArchive: Bool { get }
+    /// The mark of a ZIP that came from the Internet, for the folders made from it (its files get it
+    /// in `download`).
+    var quarantine: FileQuarantine? { get }
+    /// The files about to be downloaded, for a file system that reads them better together.
+    func prepareDownloads(_ paths: [String]) async throws
+    /// The end of an operation: a file system that only planned its changes (a ZIP) makes them now.
+    func commit(progress: RemoteProgress?) async throws
+}
+
+extension RemoteFileSystem {
+    public var isArchive: Bool { false }
+    public var quarantine: FileQuarantine? { nil }
+    public func prepareDownloads(_ paths: [String]) async throws {}
+    public func commit(progress: RemoteProgress?) async throws {}
 }
 
 public enum RemotePath {

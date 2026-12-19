@@ -9,10 +9,10 @@ import ExplorerCore
 /// bookmark is resolved and its access started for the life of the process; a stale bookmark is
 /// made again. Grants come from an open panel the person answers; revoking stops the access.
 @MainActor
-final class SandboxAccess {
+final class SandboxAccess: NSObject, NSOpenSavePanelDelegate {
     static let shared = SandboxAccess()
 
-    enum Request { case disk, folders, folder(URL) }
+    enum Request { case folders, folder(URL) }
 
     let store: FolderGrantStore
     /// Called after a grant or a revocation, to read again the folders that had no access.
@@ -46,7 +46,10 @@ final class SandboxAccess {
     }
 
     var grants: [FolderGrant] { store.grants }
-    var grantsWholeDisk: Bool { store.grants.contains { $0.path == "/" } }
+    // Reject the startup disk before the panel grants even temporary access.
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard FolderGrantStore.canGrant(url) else { throw CocoaError(.fileReadNoPermission) }
+    }
 
     /// Whether the folder is inside a granted folder. When it is and the listing still fails, the
     /// system refused it for another reason (privacy controls in System Settings).
@@ -58,6 +61,7 @@ final class SandboxAccess {
     @discardableResult
     func request(_ request: Request, in window: NSWindow?, marksAnswered: Bool = true) async -> [URL] {
         let panel = NSOpenPanel()
+        panel.delegate = self
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
@@ -65,15 +69,12 @@ final class SandboxAccess {
         panel.showsHiddenFiles = false
         panel.prompt = L10n.text("access.panel.prompt")
         switch request {
-        case .disk:
-            panel.directoryURL = URL(fileURLWithPath: "/", isDirectory: true)
-            panel.message = L10n.text("access.panel.disk")
         case .folders:
             panel.allowsMultipleSelection = true
             panel.directoryURL = RealHome.url
             panel.message = L10n.text("access.panel.folders")
         case .folder(let url):
-            panel.directoryURL = url
+            panel.directoryURL = FolderGrantStore.canGrant(url) ? url : RealHome.url
             panel.message = L10n.text("access.panel.folder")
         }
         let response: NSApplication.ModalResponse
@@ -145,34 +146,22 @@ final class SandboxAccess {
 
     // MARK: First launch
 
-    /// The first-launch question: the whole disk, some folders, or nothing for now. It comes back
-    /// until answered; afterwards Options › Folder access… does the same.
     func askOnFirstLaunch(in window: NSWindow) {
         // Only the answer counts: a folder kept from outside before the answer is no answer.
         guard !store.answeredFirstLaunch else { return }
         let alert = NSAlert()
         alert.messageText = L10n.text("access.first.title")
         alert.informativeText = L10n.text("access.first.message")
-        alert.addButton(withTitle: L10n.text("access.allow_disk"))
         alert.addButton(withTitle: L10n.text("access.choose_folders"))
         alert.addButton(withTitle: L10n.text("access.not_now"))
-        alert.buttons[0].setAccessibilityIdentifier("access.first.disk")
-        alert.buttons[1].setAccessibilityIdentifier("access.first.folders")
-        alert.buttons[2].setAccessibilityIdentifier("access.first.later")
+        alert.buttons[0].setAccessibilityIdentifier("access.first.folders")
+        alert.buttons[1].setAccessibilityIdentifier("access.first.later")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
-            switch response {
-            case .alertFirstButtonReturn, .alertSecondButtonReturn:
-                let request: Request = response == .alertFirstButtonReturn ? .disk : .folders
-                Task { @MainActor in
-                    // Give the alert's sheet time to leave before the panel takes its place.
-                    try? await Task.sleep(for: .milliseconds(250))
-                    let granted = await self.request(request, in: window)
-                    // A cancelled panel asks again: the person has not answered yet.
-                    if granted.isEmpty { self.askOnFirstLaunch(in: window) }
-                }
-            default:
-                self.store.answeredFirstLaunch = true
+            self.store.answeredFirstLaunch = true
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor in
+                await self.request(.folders, in: window)
             }
         }
     }
@@ -215,8 +204,6 @@ final class FolderAccessWindowController: DialogWindowController, NSTableViewDat
         scroll.borderType = .bezelBorder
         empty.textColor = .secondaryLabelColor
         empty.alignment = .center
-        let disk = NSButton(title: L10n.text("access.allow_disk"), target: self, action: #selector(allowDisk))
-        disk.setAccessibilityIdentifier("access.disk")
         let add = NSButton(title: L10n.text("access.add"), target: self, action: #selector(addFolders))
         add.setAccessibilityIdentifier("access.add")
         remove.title = L10n.text("access.remove")
@@ -228,7 +215,7 @@ final class FolderAccessWindowController: DialogWindowController, NSTableViewDat
         close.keyEquivalent = "\u{1b}"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [disk, add, remove, spacer, close])
+        let buttons = NSStackView(views: [add, remove, spacer, close])
         buttons.spacing = 8
         for view in [help, scroll, empty, buttons] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -269,7 +256,7 @@ final class FolderAccessWindowController: DialogWindowController, NSTableViewDat
         if tableColumn?.identifier.rawValue == "state" {
             text = L10n.text(SandboxAccess.shared.unavailable.contains(grant.path) ? "access.status.missing" : "access.status.ok")
         } else {
-            text = grant.path == "/" ? L10n.text("access.whole_disk") : grant.path
+            text = grant.path
         }
         let label = NSTextField(labelWithString: text)
         label.lineBreakMode = .byTruncatingMiddle
@@ -281,7 +268,6 @@ final class FolderAccessWindowController: DialogWindowController, NSTableViewDat
         remove.isEnabled = !table.selectedRowIndexes.isEmpty
     }
 
-    @objc private func allowDisk() { Task { await SandboxAccess.shared.request(.disk, in: window); reload() } }
     @objc private func addFolders() { Task { await SandboxAccess.shared.request(.folders, in: window); reload() } }
     @objc private func removeSelected() {
         let paths = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].path : nil }
@@ -298,7 +284,6 @@ final class NoAccessView: NSView {
     private let path = NSTextField(labelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let grant = NSButton(title: L10n.text("access.grant_folder"), target: nil, action: nil)
-    private let settings = NSButton(title: L10n.text("access.open_settings"), target: nil, action: nil)
     private(set) var folder: URL?
     var onGrant: ((URL) -> Void)?
 
@@ -322,14 +307,7 @@ final class NoAccessView: NSView {
         grant.target = self
         grant.action = #selector(grantFolder)
         grant.setAccessibilityIdentifier("access.grantFolder")
-        settings.bezelStyle = .rounded
-        settings.target = self
-        settings.action = #selector(openSettings)
-        settings.setAccessibilityIdentifier("access.openSettings")
-        let buttons = NSStackView(views: [grant, settings])
-        buttons.spacing = 10
-        buttons.setHuggingPriority(.required, for: .horizontal)
-        let stack = NSStackView(views: [icon, title, path, detail, buttons])
+        let stack = NSStackView(views: [icon, title, path, detail, grant])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
@@ -355,18 +333,14 @@ final class NoAccessView: NSView {
     func show(_ folder: URL) {
         self.folder = folder
         path.stringValue = folder.path
-        let covered = SandboxAccess.shared.covers(folder)
-        detail.stringValue = L10n.text(covered ? "access.denied.covered" : "access.denied.detail")
-        settings.isHidden = !covered
+        let selectable = FolderGrantStore.canGrant(folder) && !SandboxAccess.shared.covers(folder)
+        detail.stringValue = L10n.text(selectable ? "access.denied.detail" : "access.denied.covered")
+        grant.isHidden = !selectable
         setAccessibilityLabel(L10n.text("access.denied.title") + ". " + detail.stringValue)
         isHidden = false
     }
 
     @objc private func grantFolder() { if let folder { onGrant?(folder) } }
-    @objc private func openSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
-            NSWorkspace.shared.open(url)
-        }
-    }
+
 }
 #endif

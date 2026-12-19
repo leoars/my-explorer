@@ -56,10 +56,11 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Renommage sur place avec F2 ou par un second clic lent sur le nom. Avec plusieurs éléments sélectionnés, renommage de tous à la fois, comme dans le Finder : remplacer du texte, ajouter du texte ou numéroter, avec un aperçu.
 - **Dupliquer** et **Créer un raccourci**, qui crée un alias du Finder à côté de l’élément.
 - Pendant un glisser-déposer, s’arrêter sur un dossier l’ouvre, et s’arrêter sur un autre onglet bascule vers celui-ci.
-- Corbeille dans l’arborescence, avec **Remettre**, **Supprimer définitivement…** et **Vider la corbeille…**.
+- Corbeille dans l’arborescence, où vous pouvez déposer des fichiers de la liste, avec **Remettre**, **Supprimer définitivement…** et **Vider la corbeille…**.
 - Après une suppression, l’élément suivant est sélectionné : il suffit d’appuyer de nouveau sur Del pour le supprimer aussi. Cela peut être désactivé dans les Options.
 - Quand vous n’avez pas l’autorisation de placer un dossier dans la Corbeille, macOS demande le mot de passe administrateur, comme dans le Finder. Quand c’est la confidentialité de macOS qui refuse (par exemple dans iCloud Drive sans accès complet au disque), l’app l’explique et ouvre le réglage.
-- **Compresser en ZIP** et **Extraire le ZIP**.
+- **Compresser en ZIP** et **Extraire le ZIP**. Le ZIP prend le nom du fichier sans son extension, et les fichiers de même nom vont dans le même ZIP.
+- Un ZIP de ce Mac s’ouvre comme un dossier, dans l’arborescence et dans la liste : copiez, collez, déplacez, renommez, créez des dossiers et supprimez à l’intérieur, avec **Annuler**. Quand vous modifiez un fichier ouvert depuis un ZIP, l’app propose de mettre à jour le ZIP.
 - Glisser-déposer dans l’application, vers d’autres applications et depuis celles-ci.
 - **Propriétés** avec le chemin et les autorisations ; pour un volume, capacité totale, utilisée et libre. Les Propriétés s’ouvrent dans leur propre fenêtre, qui peut être déplacée.
 - **Propriétés** de plusieurs éléments : leur nombre, leur type et la taille totale, en comptant le contenu des dossiers.

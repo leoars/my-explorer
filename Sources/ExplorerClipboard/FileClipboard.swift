@@ -199,6 +199,7 @@ public final class FileClipboard {
         if url.isFileURL {
             return (url.host == nil || url.host == "" || url.host == "localhost") && url.path.hasPrefix("/")
         }
+        if ArchiveLocation.parse(url) != nil { return true }
         guard let remote = RemoteLocation.parse(url), !remote.key.contains("\\") else { return false }
         return remote.key.split(separator: "/").allSatisfy { $0 != "." && $0 != ".." }
     }

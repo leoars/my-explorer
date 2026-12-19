@@ -20,7 +20,8 @@ public final class LocalTransferControl: @unchecked Sendable {
     }
 }
 
-public enum LocalTransferKind: Sendable { case copy, move, trash }
+/// `change`: something inside a ZIP (a new folder, another name, a file saved again).
+public enum LocalTransferKind: Sendable { case copy, move, trash, change }
 public struct LocalTransferFailure: Error, Sendable {
     public enum Reason: String, Sendable {
         case invalidSource, invalidDestination, recursive, unsupportedEntry, changed, copyVerificationFailed, conflict

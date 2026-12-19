@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var ocrBatchViewer: OCRBatchWindowController?
     private var fontSettings: FontSettingsController?
     private var restartingForUpdate = false
+    private var settlingCopies = false
     #if !APP_STORE
     private var updater: GitHubUpdater?
     #endif
@@ -368,9 +369,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.activate(ignoringOtherApps: true)
         scheduleSessionSave()
     }
+    /// Files of ZIPs changed in other apps are offered before anything closes; `quit` runs after it,
+    /// unless one could not be written. False when there is nothing to offer.
+    private func settlesOpenedCopies(then quit: @escaping @MainActor () -> Void) -> Bool {
+        guard FileCommands.shared.hasUnsettledCopies, !FileCommands.shared.shuttingDown else { return false }
+        guard !settlingCopies else { return true }
+        settlingCopies = true
+        Task {
+            let settled = await FileCommands.shared.settleOpenedCopies()
+            settlingCopies = false
+            if settled { quit(); return }
+            #if !APP_STORE
+            if restartingForUpdate { restartingForUpdate = false; updater?.cancel() }
+            #endif
+        }
+        return true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationReady { return .terminateNow }
         guard !terminationRequested else { return .terminateCancel }
+        guard !settlesOpenedCopies(then: { sender.terminate(nil) }) else { return .terminateCancel }
         terminationRequested = true
         #if !APP_STORE
         if !restartingForUpdate { updater?.cancel() }
@@ -601,6 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func requestQuit(_ sender: Any?) {
+        guard !settlesOpenedCopies(then: { self.requestQuit(nil) }) else { return }
         ocrViewer?.close(); ocrBatchViewer?.close()
         // AppKit can defer terminate while a progress sheet is open. Resolve decisions
         // before requesting termination, rather than waiting for the termination delegate.
@@ -1344,6 +1364,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 if arguments.contains("--address-completion-smoke") {
                     try await testAddressCompletion(root: root, browser: controller)
                     print("SMOKE PASS: address text select all/copy/cut/paste with Control and Command, completion, keyboard navigation, cancellation and focus")
+                    NSApp.terminate(nil)
+                    return
+                }
+                if arguments.contains("--zip-smoke") {
+                    try await testZipBrowsing(root: root, browser: controller)
+                    print("SMOKE PASS: ZIP as a folder (in the tree, opened from the list, address and trail, paste in, conflict replaced, new folder, rename, move within, copy out, cut to the disk and back with Undo, opened copy with its changes offered, written, taken back, declined and settled on quitting, delete asked with Cancel and Delete, Undo, Up selecting the ZIP, local-only commands off, the ZIP gone)")
                     NSApp.terminate(nil)
                     return
                 }
@@ -5616,6 +5642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func testAddressCompletion(root: URL, browser: ExplorerWindowController) async throws {
+        try await testAddressLayers(root: root, browser: browser)
         try await testAddressClipboard(browser)
         browser.focusAddress(nil)
         guard let editor = browser.address.currentEditor() as? NSTextView else {
@@ -5658,6 +5685,315 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         browser.window?.makeFirstResponder(browser.table)
         try await Task.sleep(for: .milliseconds(300))
         guard !browser.addressSuggestions.isVisible else { throw SmokeFailure.failed("Late suggestions after leaving address") }
+    }
+
+    /// The trail of folders and the path in text take turns in one place: never both at once.
+    private func testAddressLayers(root: URL, browser: ExplorerWindowController) async throws {
+        var wrong: [String] = []
+        func check(_ when: String, editing: Bool? = nil) {
+            let edits = browser.address.currentEditor() != nil, trail = !browser.breadcrumbs.isHidden
+            let textShows = edits || browser.address.textColor != .clear
+            if trail == textShows || editing.map({ $0 != edits }) == true {
+                wrong.append("\(when): trail \(trail), text \(textShows), editing \(edits)")
+            }
+        }
+        func type(_ value: String) throws {
+            browser.focusAddress(nil)
+            guard let editor = browser.address.currentEditor() as? NSTextView else { throw SmokeFailure.failed("Address editor missing") }
+            editor.insertText(value, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        }
+        browser.window?.makeFirstResponder(browser.table)
+        check("the list has the keyboard", editing: false)
+        browser.focusAddress(nil); check("focused", editing: true)
+        browser.focusAddress(nil); check("focused again", editing: true)
+        // Refused addresses: the field keeps the keyboard, for the text to be corrected.
+        for text in ["bogus://nowhere", "", "   "] {
+            try type(text)
+            try sendKey("\r", code: 36, flags: [], to: browser)
+            try await Task.sleep(for: .milliseconds(100))
+            check("Return on \"\(text)\"")
+            browser.window?.makeFirstResponder(browser.table)
+            check("left after \"\(text)\"", editing: false)
+        }
+        try type(root.appendingPathComponent("not-there").path)
+        try sendKey("\r", code: 36, flags: [], to: browser)
+        try await waitForCondition("missing folder") { !browser.session.isLoading }
+        check("Return on a missing folder")
+        browser.navigate(.visit(root)); try await waitForListing(browser)
+        // While the path is edited: another tab, a folder opened, the window losing the keyboard.
+        browser.focusAddress(nil)
+        guard let first = browser.workspace.activeTab?.id else { throw SmokeFailure.failed("No active tab") }
+        let added = browser.addTab(at: root.appendingPathComponent("Documents"))
+        try await waitForListing(browser); check("new tab while editing")
+        browser.focusAddress(nil)
+        browser.selectTab(id: first)
+        check("other tab while editing")
+        browser.closeTab(id: added.id)
+        browser.focusAddress(nil)
+        browser.navigate(.visit(root.appendingPathComponent("Documents"))); try await waitForListing(browser)
+        check("folder opened while editing")
+        browser.navigate(.visit(root)); try await waitForListing(browser)
+        browser.focusAddress(nil)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: browser.window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: browser.window)
+        check("window left and came back")
+        try sendKey("\u{1b}", code: 53, flags: [], to: browser); check("Escape")
+        browser.address.abortEditing(); check("editing aborted")
+        browser.window?.makeFirstResponder(browser.table); check("back to the list", editing: false)
+        guard wrong.isEmpty else { throw SmokeFailure.failed("Address layers:\n" + wrong.joined(separator: "\n")) }
+    }
+
+    /// A ZIP of the folder works as a folder: in the tree, in the list and for the file commands.
+    private func testZipBrowsing(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default, commands = FileCommands.shared
+        let place = root.appendingPathComponent("ZipBrowsing", isDirectory: true)
+        try fm.createDirectory(at: place.appendingPathComponent("Pasta ação/sub"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: place) }
+        try Data("um".utf8).write(to: place.appendingPathComponent("um.txt"))
+        try Data("dois".utf8).write(to: place.appendingPathComponent("Pasta ação/sub/dois.txt"))
+        let zip = place.appendingPathComponent("Pacote.zip")
+        _ = try await ArchiveService().compress(urls: [place.appendingPathComponent("um.txt"), place.appendingPathComponent("Pasta ação")], to: zip)
+        var answers: [NSApplication.ModalResponse] = []
+        commands.errorsForSmoke = []; commands.askedForSmoke = []
+        commands.answerForSmoke = { _ in answers.isEmpty ? .alertFirstButtonReturn : answers.removeFirst() }
+        defer { commands.answerForSmoke = nil; commands.errorsForSmoke = nil }
+        func names() -> [String] { browser.visibleEntries.map(\.name).sorted() }
+        func inside(_ key: String = "") -> URL { ArchiveLocation(archive: zip, key: key).url }
+        func fail(_ what: String) -> SmokeFailure {
+            .failed("ZIP \(what): \(names()), errors \(commands.errorsForSmoke ?? []), asked \(commands.askedForSmoke), message \(browser.session.errorMessage ?? "")")
+        }
+        func settled(_ what: String, _ expected: [String]) async throws {
+            do { try await waitForCondition("ZIP \(what)") { !commands.isBusy && !browser.session.isLoading && names() == expected.sorted() } }
+            catch { throw fail(what) }
+        }
+        func select(_ name: String) throws {
+            browser.window?.makeFirstResponder(browser.table)
+            guard let index = browser.visibleEntries.firstIndex(where: { $0.name == name }) else { throw fail("has no \(name)") }
+            browser.selectEntries(IndexSet(integer: index))
+        }
+
+        let expands = ExplorerStyle.browserPreferences.expandTreeToOpenFolder
+        ExplorerStyle.browserPreferences.expandTreeToOpenFolder = true
+        defer { ExplorerStyle.browserPreferences.expandTreeToOpenFolder = expands }
+        // Opened from the list, as a double click does; the tree shows it under its folder.
+        browser.navigate(.visit(place)); try await waitForListing(browser)
+        commands.claim(browser)
+        try select("Pacote.zip")
+        browser.openSelected(nil)
+        try await settled("opened", ["um.txt", "Pasta ação"])
+        guard browser.session.history.current.url == inside(), browser.address.stringValue == zip.path,
+              browser.window?.title.contains("Pacote.zip") == true else { throw fail("address \(browser.address.stringValue)") }
+        try await waitForCondition("ZIP selected in the tree") { browser.tree.selectedFolder?.entry.url.explorerListedIdentity == zip.explorerIdentity }
+        guard let node = browser.tree.outline.item(atRow: browser.tree.outline.selectedRow) as? FolderNode, node.title == "Pacote.zip",
+              browser.tree.outline.isExpandable(node) else { throw fail("node in the tree") }
+        browser.tree.outline.expandItem(node)
+        try await waitForCondition("folders of the ZIP in the tree") { node.children?.map(\.title) == ["Pasta ação"] }
+
+        // Paste in through the clipboard, with the list showing it by itself.
+        let restore = try preserveClipboard(NSPasteboard.general)
+        defer { restore() }
+        let coming = root.appendingPathComponent("ZipComing", isDirectory: true)
+        try fm.createDirectory(at: coming, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: coming) }
+        let three = coming.appendingPathComponent("tres.txt")
+        try Data("três".utf8).write(to: three)
+        commands.copy([FileEntry(url: three, name: "tres.txt", isDirectory: false)], cut: false)
+        browser.pasteFiles(nil)
+        try await settled("paste", ["um.txt", "Pasta ação", "tres.txt"])
+        // Again, replaced.
+        try Data("três de novo".utf8).write(to: three)
+        answers = [.alertFirstButtonReturn]
+        commands.transfer([three], to: inside(), move: false)
+        try await settled("replace", ["um.txt", "Pasta ação", "tres.txt"])
+        var opened: URL?
+        commands.openedCopyForSmoke = { opened = $0 }
+        defer { commands.openedCopyForSmoke = nil }
+        try select("tres.txt")
+        browser.openSelected(nil)
+        try await waitForCondition("ZIP copy opened") { opened != nil }
+        guard let opened, try String(contentsOf: opened, encoding: .utf8) == "três de novo" else { throw fail("opened copy") }
+        func offered(_ what: String, _ saved: String, as app: () -> Void = { NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp) }) async throws {
+            commands.askedForSmoke = []
+            try Data(saved.utf8).write(to: opened, options: .atomic)
+            app()
+            try await waitForCondition("ZIP \(what)") { !commands.askedForSmoke.isEmpty && !commands.isBusy }
+            guard commands.askedForSmoke == [L10n.format("zip.update.question", "tres.txt", "Pacote.zip") + "\n" + L10n.text("zip.update.note")] else { throw fail(what) }
+        }
+        func held() async throws -> String {
+            let copy = root.appendingPathComponent("ZipHeld-" + UUID().uuidString)
+            defer { try? fm.removeItem(at: copy) }
+            try await ArchiveFileSystem(archive: zip).download("tres.txt", to: copy, progress: nil)
+            return try String(contentsOf: copy, encoding: .utf8)
+        }
+        // Saved in its app: offered on coming back, and written. Undo takes it back.
+        answers = [.alertFirstButtonReturn]
+        try await offered("update offered", "três editado")
+        guard try await held() == "três editado", commands.undoKind == .change else { throw fail("update") }
+        commands.undo(); try await settled("Undo of the update", ["um.txt", "Pasta ação", "tres.txt"])
+        guard try await held() == "três de novo" else { throw fail("Undo of the update") }
+        // Declined: the ZIP stays, and the same change is not offered again, even on quitting.
+        answers = [.alertSecondButtonReturn]
+        try await offered("update declined", "três recusado")
+        guard try await held() == "três de novo", commands.hasUnsettledCopies else { throw fail("declined") }
+        commands.askedForSmoke = []
+        guard await commands.settleOpenedCopies(), commands.askedForSmoke.isEmpty, !commands.hasUnsettledCopies else { throw fail("offered twice") }
+        // Opened again: the file of the ZIP, not the copy with the declined change.
+        let former = opened
+        var again: URL?
+        commands.openedCopyForSmoke = { again = $0 }
+        try select("tres.txt"); browser.openSelected(nil)
+        try await waitForCondition("ZIP copy opened again") { again != nil && !commands.isBusy }
+        guard let first = again, first != former, try String(contentsOf: first, encoding: .utf8) == "três de novo" else { throw fail("opened again") }
+        again = nil; browser.openSelected(nil)
+        try await waitForCondition("ZIP copy reused") { again != nil && !commands.isBusy }
+        guard again == first, commands.openedCopies.count == 2 else { throw fail("second copy of the same file") }
+        // A change left for the moment of quitting; with the ZIP gone, quitting stops once and the file is kept.
+        commands.askedForSmoke = []
+        try Data("três no fim".utf8).write(to: first, options: .atomic)
+        answers = [.alertFirstButtonReturn]
+        guard await commands.settleOpenedCopies(), try await held() == "três no fim" else { throw fail("update on quitting") }
+        try await settled("after the update on quitting", ["um.txt", "Pasta ação", "tres.txt"])
+        let hidden = root.appendingPathComponent("Pacote.away")
+        try Data("três perdido".utf8).write(to: first, options: .atomic)
+        try fm.moveItem(at: zip, to: hidden)
+        answers = [.alertFirstButtonReturn]
+        let refused = await commands.settleOpenedCopies()
+        try fm.moveItem(at: hidden, to: zip)
+        guard !refused, commands.errorsForSmoke?.last?.contains(first.path) == true, fm.fileExists(atPath: first.path),
+              await commands.settleOpenedCopies() else { throw fail("ZIP gone on quitting") }
+        commands.errorsForSmoke = []
+        // The copy follows a rename; once that is undone its place is gone, and it is not put there unasked.
+        browser.navigate(.visit(inside())); try await settled("before the rename of an opened file", ["um.txt", "Pasta ação", "tres.txt"])
+        commands.rename(FileEntry(url: inside("tres.txt"), name: "tres.txt", isDirectory: false), to: "quatro.txt")
+        try await settled("rename of an opened file", ["um.txt", "Pasta ação", "quatro.txt"])
+        guard commands.openedCopies.last?.place == inside("quatro.txt") else { throw fail("copy left behind by a rename") }
+        commands.undo(); try await settled("Undo of that rename", ["um.txt", "Pasta ação", "tres.txt"])
+        commands.askedForSmoke = []; answers = [.alertSecondButtonReturn]
+        try Data("três sem lugar".utf8).write(to: first, options: .atomic)
+        guard await commands.settleOpenedCopies(), commands.askedForSmoke.count == 1,
+              commands.askedForSmoke[0].hasPrefix(L10n.format("zip.update.missing", "quatro.txt", "Pacote.zip")) else { throw fail("missing place") }
+        for copy in [former, first] { try? fm.removeItem(at: copy.deletingLastPathComponent()) }
+        browser.navigate(.visit(inside())); try await settled("before New Folder", ["um.txt", "Pasta ação", "tres.txt"])
+
+        // New Folder and rename.
+        guard commands.canCreateFolder(in: inside()) else { throw fail("New Folder off") }
+        commands.newFolder(in: inside())
+        let made = L10n.text("folder.default")
+        try await settled("New Folder", ["um.txt", "Pasta ação", "tres.txt", made])
+        browser.window?.makeFirstResponder(browser.table)
+        commands.rename(FileEntry(url: inside(made + "/"), name: made, isDirectory: true), to: "Nova")
+        try await settled("rename", ["um.txt", "Pasta ação", "tres.txt", "Nova"])
+        try await waitForCondition("new folder in the tree") { node.children?.map(\.title).sorted() == ["Nova", "Pasta ação"] }
+        // Cut and paste within.
+        try select("tres.txt")
+        browser.cutFiles(nil)
+        browser.navigate(.visit(inside("Nova/"))); try await settled("inner", [])
+        browser.pasteFiles(nil)
+        try await settled("move", ["tres.txt"])
+        guard browser.address.stringValue.hasSuffix("Pacote.zip/Nova/") || browser.address.stringValue.hasSuffix("Pacote.zip/Nova") else { throw fail("inner address \(browser.address.stringValue)") }
+        // Typed in the address bar.
+        browser.focusAddress(nil)
+        browser.address.stringValue = zip.path + "/Pasta ação"
+        try sendKey("\r", code: 36, flags: [], to: browser)
+        try await settled("typed address", ["sub"])
+        browser.goUp(nil); try await settled("Up inside", ["um.txt", "Pasta ação", "Nova"])
+        guard browser.selectedTableEntries().map(\.name) == ["Pasta ação"] else { throw fail("Up did not select the folder") }
+        // Copied out.
+        let out = root.appendingPathComponent("ZipOut", isDirectory: true)
+        try fm.createDirectory(at: out, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: out) }
+        commands.transfer([inside("Pasta ação/"), inside("um.txt")], to: out, move: false)
+        try await waitForCondition("ZIP copy out") { !commands.isBusy }
+        guard try String(contentsOf: out.appendingPathComponent("Pasta ação/sub/dois.txt"), encoding: .utf8) == "dois",
+              try String(contentsOf: out.appendingPathComponent("um.txt"), encoding: .utf8) == "um" else { throw fail("copy out") }
+        // A drag across the edge of the ZIP copies; with Command it moves.
+        let dropped = out.appendingPathComponent("um.txt"), both: NSDragOperation = [.copy, .move]
+        guard FileDrop.operation(for: [dropped], to: inside(), allowed: both, modifiers: []) == .copy,
+              FileDrop.operation(for: [dropped], to: inside(), allowed: both, modifiers: .command) == .move,
+              FileDrop.operation(for: [inside("um.txt")], to: out, allowed: both, modifiers: []) == .copy,
+              FileDrop.operation(for: [inside("um.txt")], to: inside("Nova/"), allowed: both, modifiers: []) == .move,
+              !commands.canTransfer([inside("Pasta ação/")], to: inside("Pasta ação/sub/"), move: true) else { throw fail("drag rules") }
+        // Cut in the ZIP, pasted in a folder, taken back; then cut again and pasted back in.
+        let there = out.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: there, withIntermediateDirectories: true)
+        try select("um.txt"); browser.cutFiles(nil)
+        browser.navigate(.visit(there)); try await settled("folder for the cut", [])
+        browser.pasteFiles(nil)
+        try await settled("cut to the disk", ["um.txt"])
+        guard commands.undoKind == .move, commands.pasteURLs.isEmpty,
+              try await ArchiveFileSystem(archive: zip).itemIfPresent(at: "/um.txt") == nil else { throw fail("still in the ZIP") }
+        try select("um.txt"); browser.cutFiles(nil)
+        browser.navigate(.visit(inside())); try await settled("ZIP without it", ["Pasta ação", "Nova"])
+        browser.pasteFiles(nil)
+        try await settled("cut to the ZIP", ["um.txt", "Pasta ação", "Nova"])
+        guard !fm.fileExists(atPath: there.appendingPathComponent("um.txt").path), commands.pasteURLs.isEmpty else { throw fail("still on the disk") }
+        commands.undo(); try await settled("Undo of the way in", ["Pasta ação", "Nova"])
+        guard try String(contentsOf: there.appendingPathComponent("um.txt"), encoding: .utf8) == "um" else { throw fail("not back on the disk") }
+        commands.undo(); try await settled("Undo of the way out", ["um.txt", "Pasta ação", "Nova"])
+        guard !fm.fileExists(atPath: there.appendingPathComponent("um.txt").path) else { throw fail("left on the disk") }
+        // What needs a file of the disk stays off.
+        try select("um.txt")
+        for action in [#selector(ExplorerWindowController.duplicateFiles(_:)), #selector(ExplorerWindowController.makeAliases(_:)),
+                       #selector(ExplorerWindowController.compressFiles(_:)), #selector(ExplorerWindowController.extractFile(_:))] {
+            let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+            item.target = browser
+            guard !browser.validateMenuItem(item) else { throw fail("\(action) is on") }
+        }
+        // Delete is asked.
+        commands.askedForSmoke = []
+        answers = [.alertFirstButtonReturn]
+        browser.trashFiles(nil)
+        try await waitForCondition("ZIP delete asked") { !commands.isBusy && !commands.askedForSmoke.isEmpty }
+        guard commands.askedForSmoke.last?.contains(L10n.text("zip.delete.undo")) == true else { throw fail("delete not asked") }
+        try await settled("delete cancelled", ["um.txt", "Pasta ação", "Nova"])
+        try select("um.txt")
+        answers = [.alertSecondButtonReturn]
+        browser.trashFiles(nil)
+        try await settled("delete", ["Pasta ação", "Nova"])
+        // Taken back with Command-Z, then deleted again.
+        guard commands.undoKind == .trash else { throw fail("delete not undoable") }
+        browser.window?.makeFirstResponder(browser.table)
+        try sendKey("z", code: 6, flags: .command, to: browser)
+        try await settled("Undo of a deletion", ["um.txt", "Pasta ação", "Nova"])
+        // Left open until the end: the run quits with a copy still to be looked at.
+        try select("um.txt"); again = nil; browser.openSelected(nil)
+        try await waitForCondition("ZIP copy left open") { again != nil && !commands.isBusy }
+        guard let left = again, commands.hasUnsettledCopies else { throw fail("copy left open") }
+        defer { try? fm.removeItem(at: left.deletingLastPathComponent()) }
+        // New Folder and Escape leave nothing to undo of their own.
+        commands.newFolder(in: inside())
+        try await settled("another New Folder", ["um.txt", "Pasta ação", "Nova", made])
+        browser.window?.makeFirstResponder(browser.table)
+        commands.discardNewFolder(inside(made + "/"))
+        try await settled("New Folder discarded", ["um.txt", "Pasta ação", "Nova"])
+        // The folder open inside goes with the Undo that takes it away: the list goes up.
+        commands.newFolder(in: inside())
+        try await settled("New Folder to undo", ["um.txt", "Pasta ação", "Nova", made])
+        browser.navigate(.visit(inside(made + "/"))); try await settled("inside the new folder", [])
+        guard commands.undoKind == .change else { throw fail("New Folder not undoable") }
+        commands.undo()
+        try await settled("Undo of New Folder", ["um.txt", "Pasta ação", "Nova"])
+        guard browser.session.history.current.url == inside() else { throw fail("folder gone") }
+        // Not asked when the option says so: it can be taken back.
+        let confirms = ExplorerStyle.browserPreferences.confirmDeletion
+        ExplorerStyle.browserPreferences.confirmDeletion = false
+        defer { ExplorerStyle.browserPreferences.confirmDeletion = confirms }
+        commands.askedForSmoke = []
+        try select("um.txt")
+        browser.trashFiles(nil)
+        try await settled("delete without asking", ["Pasta ação", "Nova"])
+        guard commands.askedForSmoke.isEmpty else { throw fail("asked") }
+        guard commands.errorsForSmoke == [] else { throw fail("errors") }
+        // Up leaves the ZIP, selected in its folder.
+        browser.goUp(nil); try await settled("Up", ["Pacote.zip", "Pasta ação", "um.txt"])
+        guard browser.selectedTableEntries().map(\.name) == ["Pacote.zip"] else { throw fail("Up did not select the ZIP") }
+        // It goes away while shown.
+        browser.navigate(.back); try await waitForListing(browser)
+        browser.navigate(.visit(inside())); try await waitForListing(browser)
+        try fm.removeItem(at: zip)
+        browser.refresh(nil)
+        try await waitForCondition("ZIP gone") { !browser.session.isLoading && (browser.session.failure != nil || browser.session.history.current.url.isFileURL) }
+        browser.navigate(.visit(root)); try await waitForListing(browser)
     }
 
     /// Issue #1: a Markdown file is shown formatted in the preview pane, not as its source.
@@ -6519,18 +6855,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try select("Notes.txt")
         controller.compressFiles(nil)
         try await waitForCondition("ZIP command") { !FileCommands.shared.isBusy && !controller.session.isLoading }
-        let archive = root.appendingPathComponent("Notes.txt.zip")
+        let archive = root.appendingPathComponent("Notes.zip")
         guard FileManager.default.fileExists(atPath: archive.path) else { throw SmokeFailure.failed("ZIP command did not create archive") }
-        try select("Notes.txt.zip")
+        // A file of the same name with another extension joins the same ZIP.
+        let sibling = root.appendingPathComponent("Notes.smoke")
+        try Data("Sibling\n".utf8).write(to: sibling)
+        controller.refresh(nil)
+        try await waitForListing(controller)
+        try select("Notes.smoke")
+        controller.compressFiles(nil)
+        try await waitForCondition("ZIP addition") { !FileCommands.shared.isBusy && !controller.session.isLoading }
+        guard !FileManager.default.fileExists(atPath: root.appendingPathComponent("Notes (2).zip").path) else {
+            throw SmokeFailure.failed("A file of the same name went to another ZIP")
+        }
+        try select("Notes.zip")
         controller.extractFile(nil)
         try await waitForCondition("extract command") { !FileCommands.shared.isBusy && !controller.session.isLoading }
-        let extracted = root.appendingPathComponent("Notes.txt (2)")
+        let extracted = root.appendingPathComponent("Notes")
         let data = try Data(contentsOf: extracted.appendingPathComponent("Notes.txt"))
-        guard data == Data("Plain text fixture\n".utf8), FileManager.default.fileExists(atPath: root.appendingPathComponent("Notes.txt").path) else {
+        guard data == Data("Plain text fixture\n".utf8),
+              try Data(contentsOf: extracted.appendingPathComponent("Notes.smoke")) == Data("Sibling\n".utf8), FileManager.default.fileExists(atPath: root.appendingPathComponent("Notes.txt").path) else {
             throw SmokeFailure.failed("ZIP command round trip changed source or payload")
         }
         try FileManager.default.removeItem(at: archive)
         try FileManager.default.removeItem(at: extracted)
+        try FileManager.default.removeItem(at: sibling)
         controller.refresh(nil)
         try await waitForListing(controller)
     }

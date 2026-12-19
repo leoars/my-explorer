@@ -65,6 +65,10 @@ public final class StartupPreferences {
             // Specifying isDirectory avoids Foundation's optional directory-type probe.
             return URL(fileURLWithPath: "/" + normalized.joined(separator: "/"), isDirectory: true)
         }
+        // Inside a ZIP: as safe as the folder the ZIP is in.
+        if let inside = ArchiveLocation.parse(url) {
+            return safeLocation(inside.archive.deletingLastPathComponent()) == nil ? nil : inside.url
+        }
         // The favorites and the recent folders opened as a place of the list.
         if let group = FolderShortcutGroup(url: url) { return group.url }
         guard url.scheme == RemoteLocation.scheme,

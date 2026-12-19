@@ -68,8 +68,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
         guard !shuttingDown, let first = entries.first, CloudAccounts.shared.allows(entries.map(\.url), [.download, .rename]) else { return false }
         if first.url.isFileURL { return entries.allSatisfy { $0.url.isFileURL } }
         // On an SFTP server: items of one connection, moved within it by renaming.
-        if let id = SFTPBrowsing.connection(of: first.url) {
-            return entries.allSatisfy { SFTPBrowsing.connection(of: $0.url) == id && RemoteLocation.parse($0.url)?.key.isEmpty == false }
+        if let id = SFTPBrowsing.container(of: first.url) {
+            return entries.allSatisfy { SFTPBrowsing.container(of: $0.url) == id && SFTPBrowsing.key(of: $0.url)?.isEmpty == false }
         }
         guard let location = RemoteLocation.parse(first.url),
               CloudAccounts.shared.connections.contains(where: { $0.id == location.connectionID && $0.provider == .s3 }) else { return false }
@@ -87,21 +87,39 @@ final class FileCommands: NSObject, NSWindowDelegate {
         guard !urls.isEmpty else { return false }
         return canTransfer(urls, to: directory, move: isCut(urls))
     }
+    /// Between a ZIP and this Mac or another ZIP, rather than within one ZIP.
+    func crossesArchive(_ urls: [URL], to directory: URL) -> Bool {
+        let place = ArchiveLocation.parse(directory)?.archive, sources = urls.map { ArchiveLocation.parse($0)?.archive }
+        guard place != nil || directory.isFileURL, zip(urls, sources).allSatisfy({ $0.isFileURL || $1 != nil }) else { return false }
+        return sources.contains { $0 != place }
+    }
     func canTransfer(_ urls: [URL], to directory: URL, move: Bool) -> Bool {
         guard !shuttingDown, !urls.isEmpty, CloudAccounts.shared.allows([directory], .upload),
               CloudAccounts.shared.allows(urls, .download) else { return false }
         // SFTP: copies between this Mac and a server, moves only within one connection (as renames).
-        let server = SFTPBrowsing.connection(of: directory)
-        if server != nil || urls.contains(where: { SFTPBrowsing.isSFTP($0) }) {
-            if move {
-                guard let server, let target = RemoteLocation.parse(directory) else { return false }
+        // The inside of a ZIP takes copies and moves from this Mac and from a ZIP too.
+        let server = SFTPBrowsing.container(of: directory)
+        if server != nil || urls.contains(where: { SFTPBrowsing.handles($0) }) {
+            if move, !crossesArchive(urls, to: directory) {
+                guard let server, let target = SFTPBrowsing.key(of: directory) else { return false }
                 return urls.allSatisfy { url in
-                    guard SFTPBrowsing.connection(of: url) == server, let source = RemoteLocation.parse(url), !source.key.isEmpty else { return false }
-                    return !target.key.hasPrefix(source.key.hasSuffix("/") ? source.key : source.key + "/") && target.key != source.key
+                    guard SFTPBrowsing.container(of: url) == server, let source = SFTPBrowsing.key(of: url), !source.isEmpty else { return false }
+                    return !target.hasPrefix(source.hasSuffix("/") ? source : source + "/") && target != source
+                }
+            }
+            if let inside = ArchiveLocation.parse(directory) {
+                // Not the ZIP into itself, nor a folder that holds it.
+                return urls.allSatisfy { source in
+                    // Nor a folder of the ZIP into itself, or an item where it already is.
+                    guard let from = ArchiveLocation.parse(source) else { return false }
+                    return !move || from.archive != inside.archive || !from.key.isEmpty && !inside.key.hasPrefix(from.key.hasSuffix("/") ? from.key : from.key + "/")
+                        && source.explorerParent.explorerIdentity != directory.explorerIdentity
+                } || urls.allSatisfy {
+                    $0.isFileURL && !(inside.archive.path + "/").hasPrefix($0.standardizedFileURL.path + "/")
                 }
             }
             if server != nil { return urls.allSatisfy(\.isFileURL) }
-            return directory.isFileURL && urls.allSatisfy { SFTPBrowsing.isSFTP($0) }
+            return directory.isFileURL && urls.allSatisfy { move ? ArchiveLocation.parse($0) != nil : SFTPBrowsing.handles($0) }
         }
         if move {
             if directory.isFileURL { return urls.allSatisfy(\.isFileURL) }
@@ -193,12 +211,28 @@ final class FileCommands: NSObject, NSWindowDelegate {
     func transfer(_ urls: [URL], to directory: URL, move: Bool, consumesClipboard: Bool = false) -> Bool {
         guard canTransfer(urls, to: directory, move: move), !refusesOpenProtectedFolder(urls) else { return false }
         let clipboardCount = pasteboard.changeCount
-        if SFTPBrowsing.isSFTP(directory) || urls.contains(where: { SFTPBrowsing.isSFTP($0) }) {
+        if SFTPBrowsing.handles(directory) || urls.contains(where: { SFTPBrowsing.handles($0) }) {
             let affected = Set((urls.map(\.explorerParent) + [directory]).map(\.explorerIdentity))
+            // Out of a ZIP, or moved between it and this Mac or another ZIP.
+            if crossesArchive(urls, to: directory), move || directory.isFileURL {
+                let report = MoveReport(urls)
+                return run(move ? "operation.move" : "cloud.transfer.title", refreshing: move ? affected : [directory.explorerIdentity]) { job in
+                    do {
+                        let done = try await Self.files.transferArchive(urls, to: directory, move: move, report: report, using: SFTPBrowsing.transfers,
+                            resolveConflict: { conflict in await self.resolveConflict(conflict, job: job) },
+                            progress: { progress in Task { @MainActor in self.updateProgress(progress, job: job) } })
+                        if consumesClipboard { await self.finishMovedClipboard(urls, move: move, changeCount: clipboardCount, remaining: report.remaining) }
+                        return done
+                    } catch {
+                        if consumesClipboard { await self.finishMovedClipboard(urls, move: move, changeCount: clipboardCount, remaining: report.remaining) }
+                        throw error
+                    }
+                } != nil
+            }
             if move {
                 return run("operation.move", refreshing: affected) { job in
-                    let moved = try await Self.files.guarded(writing: urls + [directory]) {
-                        try await SFTPBrowsing.transfers.move(urls, to: directory, resolveConflict: { conflict in
+                    let moved = try await Self.files.changingArchives(.move, writing: urls + [directory]) { journal in
+                        try await SFTPBrowsing.transfers.recording(journal).move(urls, to: directory, resolveConflict: { conflict in
                             await self.resolveConflict(conflict, job: job)
                         })
                     }
@@ -207,8 +241,8 @@ final class FileCommands: NSObject, NSWindowDelegate {
                 } != nil
             }
             return run("cloud.transfer.title", refreshing: [directory.explorerIdentity]) { job in
-                try await Self.files.guarded(reading: urls, writing: [directory]) {
-                    try await SFTPBrowsing.transfers.copy(urls, to: directory, resolveConflict: { conflict in
+                try await Self.files.changingArchives(.copy, reading: urls, writing: [directory]) { journal in
+                    try await SFTPBrowsing.transfers.recording(journal).copy(urls, to: directory, resolveConflict: { conflict in
                         await self.resolveConflict(conflict, job: job)
                     }, progress: { progress in
                         Task { @MainActor in self.updateProgress(progress, job: job) }
@@ -278,6 +312,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         case .copy: L10n.text("command.undo_copy")
         case .move: L10n.text("command.undo_move")
         case .trash: L10n.text("command.undo_trash")
+        case .change: L10n.text("command.undo_change")
         case nil: L10n.text("command.undo_files")
         }
     }
@@ -348,7 +383,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: L10n.text("deletion.locked.stop"))
         return await ask(alert, job: job) == .alertFirstButtonReturn
     }
-    func resumeAfterCancelledQuit() { shuttingDown = false }
+    func resumeAfterCancelledQuit() { shuttingDown = false; copiesSettled = false }
 
     func prepareToQuit() {
         guard !shuttingDown else { return }
@@ -366,31 +401,41 @@ final class FileCommands: NSObject, NSWindowDelegate {
         hidePanel(); operationsPanel = nil
     }
     func openRemote(_ entry: FileEntry) {
-        guard !shuttingDown, let location = RemoteLocation.parse(entry.url), !entry.isDirectory,
+        guard !shuttingDown, !entry.url.isFileURL, !entry.isDirectory,
               !entry.name.isEmpty, entry.name != ".", entry.name != "..", !entry.name.contains("/"), !entry.name.utf8.contains(0) else { return }
         run("cloud.open_copy") { job in
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MyExplorer-Open-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let destination = directory.appendingPathComponent(entry.name)
             do {
-                if await SFTPBrowsing.isSFTP(entry.url) {
+                if ArchiveLocation.parse(entry.url) != nil {
+                    // The same file again: the copy already open in its app, unless one side changed.
+                    if let known = await self.currentCopy(of: entry.url) {
+                        try? FileManager.default.removeItem(at: directory)
+                        await self.showCopy(known.file)
+                        return []
+                    }
+                    let copy = try await ArchiveOpenedCopy.open(entry.url, to: destination) { done, total in
+                        Task { @MainActor in
+                            self.updateBytes(CloudTransferProgress(completedBytes: done, totalBytes: total), name: entry.name, job: job)
+                        }
+                    }
+                    await MainActor.run { self.openedCopies.append(copy); self.copiesSettled = false }
+                } else if await SFTPBrowsing.handles(entry.url) {
                     try await SFTPBrowsing.download(entry.url, to: destination) { done, total in
                         Task { @MainActor in
                             self.updateBytes(CloudTransferProgress(completedBytes: done, totalBytes: total), name: entry.name, job: job)
                         }
                     }
                 } else {
+                    guard let location = RemoteLocation.parse(entry.url) else { throw CloudFailure(.invalidConfiguration) }
                     let client = try await CloudAccounts.shared.client(id: location.connectionID)
                     _ = try await client.download(key: location.key, to: destination, progress: { progress in
                         Task { @MainActor in self.updateBytes(progress, name: entry.name, job: job) }
                     })
                 }
                 try Task.checkCancellation()
-                await MainActor.run {
-                    guard !self.shuttingDown else { return }
-                    if let opened = self.openedCopyForSmoke { opened(destination); return }
-                    _ = NSWorkspace.shared.open(destination)
-                }
+                await self.showCopy(destination)
                 return []
             } catch {
                 try? FileManager.default.removeItem(at: directory)
@@ -398,6 +443,136 @@ final class FileCommands: NSObject, NSWindowDelegate {
             }
         }
     }
+    private func showCopy(_ file: URL) {
+        guard !shuttingDown else { return }
+        if let opened = openedCopyForSmoke { opened(file); return }
+        _ = NSWorkspace.shared.open(file)
+    }
+
+    // MARK: Files of a ZIP open in other apps
+
+    /// The copies opened from ZIPs since My Explorer started.
+    private(set) var openedCopies: [ArchiveOpenedCopy] = []
+    private var checkingCopies = false, settlingCopies = false
+    private var copyCheck: Task<Void, Never>?
+    /// Every change was offered, and nothing was opened since: quitting loses none.
+    private var copiesSettled = false
+    var hasUnsettledCopies: Bool { !openedCopies.isEmpty && !copiesSettled }
+
+    private func currentCopy(of place: URL) async -> ArchiveOpenedCopy? {
+        for copy in openedCopies where copy.place.explorerIdentity == place.explorerIdentity {
+            if await copy.isCurrent() { return copy }
+        }
+        return nil
+    }
+    /// An item of this Mac or of a ZIP was renamed here: the opened copies keep their place.
+    private func copiesFollow(_ item: URL, to name: String) {
+        for index in openedCopies.indices { openedCopies[index].renamed(item, to: name) }
+    }
+    private func keep(_ copy: ArchiveOpenedCopy) {
+        if let index = openedCopies.firstIndex(where: { $0.id == copy.id }) { openedCopies[index] = copy }
+    }
+    private func copy(_ id: UUID) -> ArchiveOpenedCopy? { openedCopies.first { $0.id == id } }
+
+    /// Back from another app, which may have saved a file opened from a ZIP: each one changed is
+    /// offered. Looked at again shortly after, for an app that saves as it is left.
+    func openedCopiesMayHaveChanged() {
+        guard !shuttingDown, !checkingCopies, !openedCopies.isEmpty else { return }
+        // Every window says the app is back: one check for all.
+        copyCheck?.cancel()
+        copyCheck = Task {
+            guard !Task.isCancelled else { return }
+            var asked = Set<UUID>()
+            _ = await self.offerOpenedCopies(&asked)
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            _ = await self.offerOpenedCopies(&asked)
+        }
+    }
+    /// Offers to write each changed copy back, but those already `asked` about. False when one could
+    /// not be, or was left undecided.
+    private func offerOpenedCopies(_ asked: inout Set<UUID>) async -> Bool {
+        guard !checkingCopies else { return false }
+        checkingCopies = true
+        defer { checkingCopies = false }
+        var settled = true
+        let quitting = settlingCopies
+        for id in openedCopies.map(\.id) where !asked.contains(id) {
+            guard !shuttingDown, settlingCopies == quitting else { return false }
+            guard var copy = copy(id) else { continue }
+            let changed = await copy.hasChanges()
+            // It may have been renamed while its contents were read.
+            if let index = openedCopies.firstIndex(where: { $0.id == id }) { openedCopies[index].learn(from: copy) }
+            guard changed else { continue }
+            asked.insert(id)
+            let outcome = UpdateOutcome()
+            guard let job = updateArchive(id, outcome) else { return false }
+            await job.task?.value
+            if !outcome.settled { settled = false }
+        }
+        return settled
+    }
+    /// Before quitting: what was not put in a ZIP by then never is. False to stay open.
+    func settleOpenedCopies() async -> Bool {
+        settlingCopies = true
+        defer { settlingCopies = false }
+        // As quitting does: what is under way stops, and its questions do not hold this one back.
+        for job in jobs { cancel(job) }
+        while checkingCopies { try? await Task.sleep(for: .milliseconds(50)) }
+        var asked = Set<UUID>()
+        copiesSettled = await offerOpenedCopies(&asked)
+        return copiesSettled
+    }
+
+    @MainActor private final class UpdateOutcome { var settled = false }
+    private struct ArchiveUpdateFailure: PresentableFailure { let presentableMessage: String }
+
+    private func updateArchive(_ id: UUID, _ outcome: UpdateOutcome) -> FileJob? {
+        guard let place = copy(id)?.place, let archive = ArchiveLocation.parse(place)?.archive else { return nil }
+        return run("zip.update.title", refreshing: [place.explorerParent.explorerIdentity]) { job in
+            let missing = await self.copy(id)?.isMissing() == true
+            let alert = await MainActor.run {
+                let alert = NSAlert()
+                alert.messageText = L10n.format(missing ? "zip.update.missing" : "zip.update.question", place.lastPathComponent, archive.lastPathComponent)
+                alert.informativeText = L10n.text(missing ? "zip.update.missing_note" : "zip.update.note")
+                alert.addButton(withTitle: L10n.text(missing ? "zip.update.add" : "zip.update.confirm"))
+                alert.addButton(withTitle: L10n.text("zip.update.skip"))
+                return alert
+            }
+            guard let answer = await self.ask(alert, job: job) else { throw CancellationError() }
+            guard var copy = await self.copy(id) else { return [] }
+            guard answer == .alertFirstButtonReturn else {
+                copy.decline()
+                await MainActor.run { [copy] in self.keep(copy); outcome.settled = true }
+                return []
+            }
+            do {
+                try await Self.files.changingArchives(.change, writing: [copy.place]) { journal in
+                    // As it is now: a rename may have gone first.
+                    guard var copy = await self.copy(id) else { return }
+                    _ = try await copy.writeBack(journal: journal, adding: missing) { conflict in await self.resolveConflict(conflict, job: job) }
+                    await self.keep(copy)
+                }
+                await MainActor.run { outcome.settled = true }
+                return []
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                // Said once, with where the file is; offered again when it is saved again.
+                if let now = await self.copy(id) { copy = now }
+                copy.decline()
+                if let recovery = (error as? LocalTransferFailure), !recovery.recoveryLocations.isEmpty {
+                    await MainActor.run { [copy] in self.keep(copy) }
+                    throw recovery
+                }
+                let message = await MainActor.run { [copy] in
+                    self.keep(copy)
+                    return L10n.format("zip.update.failed", copy.place.lastPathComponent) + "\n" + copy.file.path
+                }
+                throw ArchiveUpdateFailure(presentableMessage: message)
+            }
+        }
+    }
+
     // MARK: Items of a cloud or of a server dragged to another app
 
     private struct Promised { let source: URL, name: String, destination: URL, done: @Sendable (Error?) -> Void }
@@ -419,7 +594,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         guard !batch.isEmpty else { return }
         let pending = PromisedAnswers(batch.map(\.done))
         let folders = Set(batch.map { $0.destination.deletingLastPathComponent().explorerIdentity })
-        let servers = Set(batch.indices.filter { SFTPBrowsing.isSFTP(batch[$0].source) })
+        let servers = Set(batch.indices.filter { SFTPBrowsing.handles(batch[$0].source) })
         let job = run("cloud.transfer.title", refreshing: folders) { job in
             defer { pending.finish(CocoaError(.userCancelled)) }
             // Downloaded whole to a folder of the app's own, then moved to the place and name the
@@ -471,7 +646,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         if job == nil { pending.finish(CocoaError(.userCancelled)) }
     }
     func rename(_ entry: FileEntry) {
-        guard !shuttingDown, entry.url.isFileURL || SFTPBrowsing.isSFTP(entry.url) else { return }
+        guard !shuttingDown, entry.url.isFileURL || SFTPBrowsing.handles(entry.url) else { return }
         askName(title: "command.rename", initial: entry.editableName) { name in
             self.rename(entry, to: name)
         }
@@ -489,7 +664,11 @@ final class FileCommands: NSObject, NSWindowDelegate {
     private(set) var batchRenameDialog: BatchRenameDialog?
     func renameBatch(_ plan: BatchRenamePlan) {
         guard !shuttingDown, plan.canRun, let folder = plan.changes.first?.source.deletingLastPathComponent() else { return }
-        run("command.rename", refreshing: [folder.explorerIdentity]) { _ in try await Self.files.renameBatch(plan) }
+        run("command.rename", refreshing: [folder.explorerIdentity]) { _ in
+            try await Self.files.renameBatch(plan) {
+                for change in plan.changes { await self.copiesFollow(change.source, to: change.target.lastPathComponent) }
+            }
+        }
     }
     func rename(_ entry: FileEntry, to name: String) {
         guard !shuttingDown else { return }
@@ -504,11 +683,15 @@ final class FileCommands: NSObject, NSWindowDelegate {
         // The new name shows at once, before the file system answers; a rename that fails puts
         // the old one back.
         let shown = owner?.showRename(of: entry, as: name) == true
-        if SFTPBrowsing.isSFTP(entry.url) {
+        if SFTPBrowsing.handles(entry.url) {
             // On the server: a name in use is a conflict, never replaced.
             run("command.rename", refreshing: [entry.url.explorerParent.explorerIdentity]) { job in
                 do {
-                    let url = try await Self.files.guarded(writing: [entry.url]) { try await SFTPBrowsing.transfers.rename(entry.url, to: name) }
+                    let url = try await Self.files.changingArchives(.change, writing: [entry.url]) { journal in
+                        let url = try await SFTPBrowsing.transfers.recording(journal).rename(entry.url, to: name)
+                        await self.copiesFollow(entry.url, to: url.lastPathComponent)
+                        return url
+                    }
                     await MainActor.run { if !shown { job.owner?.itemRenamed(entry, to: url.lastPathComponent) } }
                     return [url]
                 } catch {
@@ -520,7 +703,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         }
         run("command.rename") { job in
             do {
-                let url = try await Self.files.rename(entry.url, to: name)
+                let url = try await Self.files.rename(entry.url, to: name) { await self.copiesFollow(entry.url, to: $0.lastPathComponent) }
                 await MainActor.run {
                     if !shown { job.owner?.itemRenamed(entry, to: url.lastPathComponent) }
                     else if url.lastPathComponent != name { job.owner?.itemRenamed(entry.renamed(to: name), to: url.lastPathComponent) }
@@ -534,7 +717,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
     }
     func canCreateFolder(in directory: URL) -> Bool {
         guard !shuttingDown else { return false }
-        if directory.isFileURL { return true }
+        if directory.isFileURL || ArchiveLocation.parse(directory) != nil { return true }
         guard let location = RemoteLocation.parse(directory), CloudAccounts.shared.allows([directory], .makeFolder) else { return false }
         return CloudAccounts.shared.connections.contains { $0.id == location.connectionID && [.s3, .sftp].contains($0.provider) }
     }
@@ -544,11 +727,11 @@ final class FileCommands: NSObject, NSWindowDelegate {
         // On this Mac, as in Windows: the folder is made at once with the first free default name
         // ("New folder", "New folder (2)", ...), and the window selects it with its name open for
         // editing. A cloud folder cannot be renamed afterwards, so its name is asked first.
-        if SFTPBrowsing.isSFTP(directory) {
+        if SFTPBrowsing.handles(directory) {
             // On a server too, made at once and renamed in the row, as on this Mac.
             let base = L10n.text("folder.default")
             run("command.new_folder", refreshing: [directory.explorerIdentity]) { job in
-                let url = try await Self.files.guarded(writing: [directory]) { try await SFTPBrowsing.transfers.makeFolder(in: directory, named: base) }
+                let url = try await Self.files.makeFolder(in: directory, named: base, using: SFTPBrowsing.transfers)
                 await MainActor.run { job.owner?.folderCreated(url) }
                 return [url]
             }
@@ -594,7 +777,14 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// Escape while naming the folder New Folder made cancels the creation: the folder goes away
     /// while it is still empty, and otherwise stays as it is, without an error.
     func discardNewFolder(_ url: URL) {
-        if !shuttingDown, SFTPBrowsing.isSFTP(url) {
+        if !shuttingDown, ArchiveLocation.parse(url) != nil {
+            run("command.new_folder", refreshing: [url.explorerParent.explorerIdentity]) { _ in
+                try await Self.files.discardArchiveFolder(url, using: SFTPBrowsing.transfers)
+                return []
+            }
+            return
+        }
+        if !shuttingDown, SFTPBrowsing.handles(url) {
             // Escape: the folder goes, only while still empty (a folder with something in it stays).
             run("command.new_folder", refreshing: [url.explorerParent.explorerIdentity]) { _ in
                 try await Self.files.guarded(writing: [url]) {
@@ -627,7 +817,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
     func trash(_ entries: [FileEntry]) {
         guard !shuttingDown, !entries.isEmpty, CloudAccounts.shared.allows(entries.map(\.url), .delete),
               !refusesOpenProtectedFolder(entries.map(\.url)) else { return }
-        if entries.contains(where: { SFTPBrowsing.isSFTP($0.url) }) { deleteOnServer(entries); return }
+        if entries.contains(where: { SFTPBrowsing.handles($0.url) }) { deleteOnServer(entries); return }
         run("command.delete") { job in
             var plan = try await AppAutomation.deletion.plan(sources: entries.map(\.url), recursive: true, entryLimit: Self.deletionLimit)
             let throttle = ProgressThrottle(interval: 0.05)
@@ -711,12 +901,22 @@ final class FileCommands: NSObject, NSWindowDelegate {
     /// How many items one deletion from the window may hold: the most the move to the Trash accepts
     /// (`LocalTransferRecovery`). Automation keeps its own, smaller limit.
     static let deletionLimit = 100_000
+    /// Items of one name ("Report.pdf", "Report.docx") go to "Report.zip", added to it when it is
+    /// already there; items of different names go to a new ZIP of their own, never into another.
     func compress(_ entries: [FileEntry], in directory: URL) {
         guard !shuttingDown, !entries.isEmpty, directory.isFileURL, entries.allSatisfy({ $0.url.isFileURL }),
               !refusesOpenProtectedFolder(entries.map(\.url)) else { return }
-        let base = entries.count == 1 ? entries[0].name : L10n.text("archive.default")
-        let destination = availableURL(name: base, ext: "zip", in: directory)
-        run("command.compress") { _ in [try await Self.files.compress(entries.map(\.url), to: destination)] }
+        let urls = entries.map(\.url)
+        let stem = ArchiveNaming.sharedStem(of: entries.map { ($0.name, $0.isDirectory) })
+        if let stem {
+            let zip = directory.appendingPathComponent(stem + ".zip")
+            if ArchiveNaming.canHold(urls, in: zip) {
+                run("command.compress") { _ in [try await Self.files.compressOrAdd(urls, to: zip)] }
+                return
+            }
+        }
+        let destination = availableURL(name: stem ?? L10n.text("archive.default"), ext: "zip", in: directory)
+        run("command.compress") { _ in [try await Self.files.compress(urls, to: destination)] }
     }
     func extract(_ entry: FileEntry, in directory: URL) {
         guard !shuttingDown, entry.url.isFileURL, directory.isFileURL else { return }
@@ -1044,7 +1244,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
             } catch {
                 let restored = refreshingResultParents ? (error as? LocalTransferFailure)?.completed : nil
                 refresh(restored ?? (error as? S3MoveBatchFailure)?.completed ?? [])
-                if self.shuttingDown { self.recordInterruption(error, operation: title) }
+                if self.shuttingDown || self.settlingCopies && job.cancelling { self.recordInterruption(error, operation: title) }
                 else if let failure = error as? LocalTransferFailure {
                     if !failure.recoveryLocations.isEmpty {
                         self.presentError(job: job, key: "operation.recovery", details: failure.recoveryLocations.map(\.path).joined(separator: "\n"))
@@ -1075,7 +1275,11 @@ final class FileCommands: NSObject, NSWindowDelegate {
                         }
                     }
                 } else if error is DeletionPrivacyRefusal {
+                    #if APP_STORE
+                    self.presentError(job: job, key: "deletion.permission_denied")
+                    #else
                     self.presentPrivacyRefusal(job: job)
+                    #endif
                 } else if let failure = error as? StorageDeletionFailure {
                     if !failure.completed.isEmpty || !failure.indeterminate.isEmpty { self.presentError(job: job, key: "deletion.partial") }
                     else if failure.reason == .changed { self.presentError(job: job, key: "deletion.changed") }
@@ -1099,13 +1303,16 @@ final class FileCommands: NSObject, NSWindowDelegate {
                     else if failure.completedCount > 0 { self.presentError(job: job, key: "operation.partial") }
                     else if let reason = failure.cloudReason { self.presentError(job: job, key: "cloud.error.\(reason.rawValue)") }
                     else { self.presentError(job: job, key: failure.reason == .limitExceeded ? "storage.error.limitExceeded" : failure.reason == .conflictChanged ? "error.conflict" : "error.operation") }
+                } else if let recovery = (error as? RemoteTransferFailure)?.recovery {
+                    self.presentError(job: job, key: "operation.recovery", details: recovery.recoveryLocations.map(\.path).joined(separator: "\n"))
                 } else if let failure = error as? RemoteTransferFailure {
                     refresh(failure.completed)
                     switch failure.reason {
                     case .cancelled:
                         if failure.completedItems > 0 { self.presentError(job: job, message: L10n.format("sftp.transfer.stopped", L10n.current.number(failure.completedItems))) }
                     case .skippedLinks:
-                        self.presentError(job: job, message: L10n.text("sftp.transfer.links"), details: failure.skipped.joined(separator: "\n"))
+                        let zip = (failure.completed.first ?? job.owner?.session.history.current.url).flatMap(ArchiveLocation.parse) != nil
+                        self.presentError(job: job, message: L10n.text(zip ? "zip.transfer.links" : "sftp.transfer.links"), details: failure.skipped.joined(separator: "\n"))
                     case .conflict: self.presentError(job: job, key: "error.conflict")
                     case .limitExceeded: self.presentError(job: job, key: "storage.error.limitExceeded")
                     case .unsupported: self.presentError(job: job, key: "error.operation")
@@ -1221,17 +1428,18 @@ final class FileCommands: NSObject, NSWindowDelegate {
             }
         } onCancel: { Task { @MainActor in self.dismissDecision(of: job) } }
     }
-    /// Deleting on an SFTP server is for good: always asked, whatever the option says.
+    /// Deleting on an SFTP server is for good: always asked, whatever the option says. From a ZIP it
+    /// can be taken back with Undo, and is asked as on this Mac.
     private func deleteOnServer(_ entries: [FileEntry]) {
-        guard entries.allSatisfy({ SFTPBrowsing.isSFTP($0.url) }) else { return }
+        guard entries.allSatisfy({ SFTPBrowsing.handles($0.url) }) else { return }
         let urls = entries.map(\.url)
         run("command.delete", refreshing: Set(urls.map { $0.explorerParent.explorerIdentity })) { job in
-            guard await self.confirmServerDeletion(count: urls.count, job: job) else { throw CancellationError() }
+            guard await self.confirmServerDeletion(count: urls.count, inArchive: urls.allSatisfy { ArchiveLocation.parse($0) != nil }, job: job) else { throw CancellationError() }
             let ids = Set(urls.map(\.explorerIdentity))
             await MainActor.run { job.owner?.deletionStarted(ids) }
             do {
-                _ = try await Self.files.guarded(writing: urls) {
-                    try await SFTPBrowsing.transfers.delete(urls) { done, total in
+                _ = try await Self.files.changingArchives(.trash, writing: urls) { journal in
+                    try await SFTPBrowsing.transfers.recording(journal).delete(urls) { done, total in
                         Task { @MainActor in job.show(items: done, of: total) }
                     }
                 }
@@ -1243,11 +1451,12 @@ final class FileCommands: NSObject, NSWindowDelegate {
             return []
         }
     }
-    private func confirmServerDeletion(count: Int, job: FileJob) async -> Bool {
+    private func confirmServerDeletion(count: Int, inArchive: Bool, job: FileJob) async -> Bool {
         guard !shuttingDown, !Task.isCancelled else { return false }
-        let alert = NSAlert(); alert.alertStyle = .critical
+        if inArchive, !ExplorerStyle.browserPreferences.confirmDeletion { return true }
+        let alert = NSAlert(); alert.alertStyle = inArchive ? .warning : .critical
         alert.messageText = L10n.text("deletion.confirm")
-        alert.informativeText = L10n.text("sftp.delete.final") + "\n" + L10n.format("deletion.count", L10n.current.number(count))
+        alert.informativeText = L10n.text(inArchive ? "zip.delete.undo" : "sftp.delete.final") + "\n" + L10n.format("deletion.count", L10n.current.number(count))
         alert.addButton(withTitle: L10n.text("dialog.cancel"))
         alert.addButton(withTitle: L10n.text("command.delete"))
         return await ask(alert, job: job) == .alertSecondButtonReturn
@@ -1360,6 +1569,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
     private func presentError(job: FileJob, message: String, details: String? = nil) {
         presentError(message: message, details: details, window: job.owner?.window)
     }
+    #if !APP_STORE
     /// macOS privacy kept the app from moving items to the Trash (Full Disk Access missing, or
     /// granted to another build of the app): the way out is in System Settings, not a password.
     private func presentPrivacyRefusal(job: FileJob) {
@@ -1377,6 +1587,7 @@ final class FileCommands: NSObject, NSWindowDelegate {
         if let window = job.owner?.window ?? owner?.window, window.isVisible { alert.beginSheetModal(for: window, completionHandler: open) }
         else { open(DialogPlacement.runModal(alert.window) { alert.runModal() }) }
     }
+    #endif
     private func presentError(message: String, details: String? = nil, window: NSWindow? = nil) {
         guard !shuttingDown, onIdle == nil else { return }
         if errorsForSmoke != nil { errorsForSmoke?.append(message + (details.map { "\n" + $0 } ?? "")); return }

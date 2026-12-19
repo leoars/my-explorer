@@ -76,10 +76,11 @@ public final class FolderGrantStore {
         self.bookmarks = bookmarks
         let stored = defaults.array(forKey: Self.grantsKey) as? [[String: Any]] ?? []
         grants = stored.compactMap { item in
-            guard let path = item["path"] as? String, let bookmark = item["bookmark"] as? Data, path.hasPrefix("/") else { return nil }
+            guard let path = item["path"] as? String, let bookmark = item["bookmark"] as? Data, path.hasPrefix("/"), Self.normalized(path) != "/" else { return nil }
             return FolderGrant(path: path, bookmark: bookmark)
         }
         grants = Self.ordered(grants)
+        if grants.count != stored.count { save() }
     }
 
     /// Whether the person already answered the first-launch screen (granted something, or chose to
@@ -89,11 +90,16 @@ public final class FolderGrantStore {
         set { defaults.set(newValue, forKey: Self.answeredKey) }
     }
 
+    public static func canGrant(_ url: URL) -> Bool {
+        url.isFileURL && normalized(url.path) != "/"
+    }
+
     /// Adds (or replaces) the grant of a folder. In the sandbox the URL must be one the person just
     /// chose in an open panel, or one whose access is already started.
     @discardableResult
     public func add(_ url: URL) throws -> FolderGrant {
         let path = Self.normalized(url.path)
+        guard Self.canGrant(url) else { throw CocoaError(.fileReadNoPermission) }
         let grant = FolderGrant(path: path, bookmark: try bookmarks.bookmark(for: url))
         grants.removeAll { $0.path == path }
         grants.append(grant)
@@ -104,7 +110,7 @@ public final class FolderGrantStore {
 
     /// Whether a folder handed over from outside (the Dock, `open -a`) needs a grant of its own:
     /// not when a granted folder already holds it.
-    public func needsGrant(for folder: URL) -> Bool { !covers(folder) }
+    public func needsGrant(for folder: URL) -> Bool { Self.canGrant(folder) && !covers(folder) }
 
     /// Keeps a folder handed over from outside, whose access the system already gave with it, unless
     /// a grant already covers it (the list in Folder Access does not grow for nothing). Returns the
@@ -116,7 +122,11 @@ public final class FolderGrantStore {
     }
 
     /// Where a grant's bookmark points now.
-    public func resolve(_ grant: FolderGrant) throws -> URL { try bookmarks.resolve(grant.bookmark).url }
+    public func resolve(_ grant: FolderGrant) throws -> URL {
+        let url = try bookmarks.resolve(grant.bookmark).url
+        guard Self.canGrant(url) else { throw CocoaError(.fileReadNoPermission) }
+        return url
+    }
 
     public func remove(path: String) {
         let path = Self.normalized(path)
@@ -138,6 +148,7 @@ public final class FolderGrantStore {
         for (index, grant) in grants.enumerated() {
             do {
                 let resolved = try bookmarks.resolve(grant.bookmark)
+                guard Self.canGrant(resolved.url) else { throw CocoaError(.fileReadNoPermission) }
                 let allowed = access(resolved.url)
                 let path = Self.normalized(resolved.url.path)
                 var current = grant
@@ -172,7 +183,7 @@ public final class FolderGrantStore {
     public static func covers(_ path: String, roots: [String]) -> Bool {
         let path = normalized(path)
         return roots.map(normalized).contains { root in
-            root == "/" || path == root || path.hasPrefix(root + "/")
+            root != "/" && (path == root || path.hasPrefix(root + "/"))
         }
     }
 

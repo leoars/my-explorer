@@ -282,6 +282,11 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     private func folder(for node: FolderNode) -> (entry: FileEntry, isPlace: Bool)? {
         guard !node.isGroup, !node.isVirtual, node.volume == nil, !node.volumeLink,
               node !== trashRoot, node !== mobileRoot else { return nil }
+        if let inside = ArchiveLocation.parse(node.url) {
+            // A ZIP is a file for the commands; what is in it, a folder.
+            guard inside.key.isEmpty else { return (FileEntry(url: node.url, name: node.url.lastPathComponent, isDirectory: true, kind: "Folder"), false) }
+            return (FileEntry(url: inside.archive, name: inside.archive.lastPathComponent, isDirectory: false, kind: "ZIP"), false)
+        }
         if node.url.isFileURL {
             // The computer and the list of volumes keep their own menu.
             guard node.url.path != "/", node.url.standardizedFileURL.path != "/Volumes" else { return nil }
@@ -576,8 +581,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// close and let go of what they read; the rest of the tree stays as it is.
     func conceal(_ folders: [URL]) {
         func close(_ node: FolderNode) {
-            guard !node.isGroup, node.url.isFileURL,
-                  folders.contains(where: { SecureFolderCommands.contains(node.url, in: $0, resolving: false) }) else {
+            guard !node.isGroup, let item = node.url.explorerLocalItem,
+                  folders.contains(where: { SecureFolderCommands.contains(item, in: $0, resolving: false) }) else {
                 node.children?.forEach(close)
                 return
             }
@@ -635,7 +640,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             revealTarget = nil
             return
         }
-        if ExplorerStyle.browserPreferences.expandTreeToOpenFolder, url.isFileURL {
+        if ExplorerStyle.browserPreferences.expandTreeToOpenFolder, url.explorerLocalItem != nil {
             revealTarget = url
             continueReveal()
         } else {
@@ -644,8 +649,12 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         }
     }
 
+    /// The path of a place on the way down the tree; inside a ZIP, it goes on from the ZIP's.
+    private static func place(_ url: URL) -> String {
+        ArchiveLocation.parse(url).map { URL(fileURLWithPath: $0.archive.path + "/" + $0.key).path } ?? url.standardizedFileURL.path
+    }
     private static func contains(_ ancestor: URL, _ url: URL) -> Bool {
-        let base = ancestor.standardizedFileURL.path, path = url.standardizedFileURL.path
+        let base = place(ancestor), path = place(url)
         return path == base || path.hasPrefix(base == "/" ? "/" : base + "/")
     }
 
@@ -661,7 +670,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             selectIfVisible(target)
             return
         }
-        while node.url.standardizedFileURL.path != target.standardizedFileURL.path {
+        while Self.place(node.url) != Self.place(target) {
             if !outline.isItemExpanded(node) {
                 guard outline.isExpandable(node) else { break }
                 expandFromCode { outline.expandItem(node) }
@@ -711,6 +720,11 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
         guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.url.explorerIsRoot else { return nil }
+        // A ZIP is dragged as the file it is.
+        if let inside = ArchiveLocation.parse(node.url) {
+            return inside.key.isEmpty ? FileClipboard.pasteboardWriter(for: inside.archive)
+                : FileClipboard.pasteboardWriter(for: node.url, name: node.url.lastPathComponent, directory: true, promises: RemoteDragPromises.shared)
+        }
         // A folder of a cloud or of a server: its name is the last part of its key.
         let name = RemoteLocation.parse(node.url)?.key.split(separator: "/").last.map(String.init)
         return FileClipboard.pasteboardWriter(for: node.url, name: name, directory: true, promises: RemoteDragPromises.shared)
@@ -826,7 +840,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             || node.isLockedSecureFolder { return false }
         if node.isGroup { return true }
         if node.children != nil {
-            let stale = node.url.isFileURL && node.watcher == nil
+            let stale = node.url.explorerLocalItem != nil && node.watcher == nil
             observe(node)
             if stale { load(node, expand: false) }
             return true
@@ -932,9 +946,11 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
                 // Directory symlinks remain navigable in Details, but never recursively expand the tree.
                 // A protected folder has one row here too: locked, its package under the folder's name.
                 node.children = entries.filter { ($0.canNavigate || $0.isLockedSecureFolder && $0.isDirectory && !$0.isSymbolicLink)
-                        && (!$0.isSymbolicLink || mounts[$0.id] != nil) }
+                        && (!$0.isSymbolicLink || mounts[$0.id] != nil) || $0.browsingURL != nil && !$0.isDirectory }
                     .map { entry in
-                        let child = previous[entry.id] ?? FolderNode(url: entry.url)
+                        let place = entry.browsingURL ?? entry.url, inZip = ArchiveLocation.parse(place)
+                        let child = previous[place.explorerIdentity]
+                            ?? FolderNode(url: place, symbol: inZip?.key.isEmpty == true ? "archive" : "folder")
                         child.volume = mounts[entry.id]
                         child.volumeLink = entry.isSymbolicLink
                         child.secureFolder = entry.secureFolderURL
@@ -953,7 +969,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
                     if expand { self.outline.expandItem(node) }
                     for item in expanded where item === node || self.outline.row(forItem: item) >= 0 {
                         self.outline.expandItem(item)
-                        if item.watcher == nil && item.url.isFileURL {
+                        // A ZIP has no watcher: it is read again with the folder that holds it.
+                        if item.watcher == nil && item !== node && item.url.explorerLocalItem != nil {
                             self.observe(item)
                             self.load(item, expand: false)
                         }
@@ -1006,6 +1023,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         case "cloud.fill": icon = .cloud
         case "favorite": icon = .favorite
         case "recent": icon = .recent
+        case "archive": icon = .archive
         default: icon = .folder
         }
         // Same icon size as the file list, so the two panes read as one.

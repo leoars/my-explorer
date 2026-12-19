@@ -107,6 +107,7 @@ enum SFTPMessages {
             }
         }
         if let failure = error as? CloudFailure, failure.reason == .invalidConfiguration { return L10n.text("cloud.sftp.host_needed") }
+        if let failure = error as? ArchiveFailure { return ArchiveBrowsing.message(for: failure) }
         guard let error = error as? SFTPError else { return L10n.text("cloud.error.io") }
         switch error {
         case .authenticationFailed: return L10n.text("sftp.error.authentication")

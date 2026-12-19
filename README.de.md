@@ -56,10 +56,11 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Umbenennen an Ort und Stelle mit F2 oder mit einem langsamen zweiten Klick auf den Namen. Sind mehrere Objekte ausgewählt, benennst du alle auf einmal um, wie im Finder: Text ersetzen, Text hinzufügen oder nummerieren, mit Vorschau.
 - **Duplizieren** und **Verknüpfung erstellen**, das neben dem Objekt einen Finder-Alias anlegt.
 - Beim Ziehen öffnet kurzes Verweilen auf einem Ordner diesen, und Verweilen auf einem anderen Tab wechselt zu ihm.
-- Papierkorb im Baum, mit **Zurücklegen**, **Endgültig löschen…** und **Papierkorb entleeren…**.
+- Papierkorb im Baum, auf den du Dateien aus der Liste ziehen kannst, mit **Zurücklegen**, **Endgültig löschen…** und **Papierkorb entleeren…**.
 - Nach dem Löschen ist das nächste Objekt ausgewählt: erneutes Drücken von Del löscht auch dieses. Das lässt sich in den Optionen abschalten.
 - Fehlt die Berechtigung, einen Ordner in den Papierkorb zu legen, fragt macOS nach dem Administratorpasswort, wie im Finder. Verweigert der Datenschutz von macOS (etwa in iCloud Drive ohne Festplattenvollzugriff), erklärt die App das und öffnet die Einstellung.
-- **Als ZIP komprimieren** und **ZIP entpacken**.
+- **Als ZIP komprimieren** und **ZIP entpacken**. Das ZIP erhält den Namen der Datei ohne Endung, und gleichnamige Dateien kommen in dasselbe ZIP.
+- Ein ZIP auf diesem Mac öffnet sich als Ordner, im Baum und in der Liste: darin kopieren, einsetzen, bewegen, umbenennen, Ordner anlegen und löschen, mit **Rückgängig**. Nach Änderungen an einer aus einem ZIP geöffneten Datei bietet die App an, das ZIP zu aktualisieren.
 - Drag & Drop innerhalb der App, in andere Apps und aus ihnen heraus.
 - **Eigenschaften** mit Pfad und Zugriffsrechten; bei einem Volume gesamte, belegte und freie Kapazität. Die Eigenschaften öffnen sich in einem eigenen Fenster, das sich verschieben lässt.
 - **Eigenschaften** mehrerer Objekte: Anzahl, Art und Gesamtgröße, einschließlich des Ordnerinhalts.

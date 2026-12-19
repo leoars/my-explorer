@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#if !APP_STORE
 import AppKit
 import ImageCaptureCore
 import Quartz
@@ -65,3 +66,4 @@ final class DevicePhotoImporter: DialogWindowController, @preconcurrency IKDevic
         if let error { window?.presentError(error) }
     }
 }
+#endif

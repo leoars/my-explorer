@@ -56,10 +56,11 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - Rename in place with F2 or with a slow second click on the name. With several items selected, rename them all at once, as in the Finder: replace text, add text or number them, with a preview.
 - **Duplicate** and **Make Shortcut**, which creates a Finder alias next to the item.
 - While dragging, resting on a folder opens it, and resting on another tab switches to it.
-- Trash in the tree, with **Put Back**, **Delete Permanently…** and **Empty Trash…**.
+- Trash in the tree, where you can drop files from the list, with **Put Back**, **Delete Permanently…** and **Empty Trash…**.
 - After a deletion the next item is selected, so pressing Del again deletes it too. This can be turned off in Options.
 - When you lack permission to move a folder to the Trash, macOS asks for the administrator password, as in the Finder. When it is macOS privacy that refuses (for example in iCloud Drive without Full Disk Access), the app says so and opens the setting instead.
-- **Compress to ZIP** and **Extract ZIP**.
+- **Compress to ZIP** and **Extract ZIP**. The ZIP takes the file's name without its extension, and files with the same name go into the same ZIP.
+- A ZIP on this Mac opens as a folder, in the tree and in the list: copy, paste, move, rename, create folders and delete inside it, with **Undo**. When you change a file opened from a ZIP, the app offers to update the ZIP.
 - Drag and drop inside the app, to other apps and from them.
 - **Properties** with path and permissions; on a volume, total, used and free capacity. Properties opens in a window of its own, which can be moved.
 - **Properties** of several items: how many, their kind and the total size, counting what is inside the folders.

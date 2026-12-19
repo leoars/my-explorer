@@ -7,12 +7,34 @@ import UniformTypeIdentifiers
 import Quartz
 
 private final class AddressField: NSTextField {
-    /// Called when the field takes the keyboard: the trail of folders gives way to the path.
+    override class var cellClass: AnyClass? { get { AddressCell.self } set {} }
+    /// Called when the field takes the keyboard.
     var onFocus: (() -> Void)?
+    /// Called whenever the text starts or stops being edited.
+    var onEditing: ((Bool) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func becomeFirstResponder() -> Bool {
         onFocus?()
         return super.becomeFirstResponder()
+    }
+}
+
+/// Tells the address field about every start and end of editing. The focus of the field and the
+/// notification of the end are not enough: the field also ends and starts again by itself, keeping
+/// the keyboard, when its text is selected (Command-L) and after Return.
+private final class AddressCell: NSTextFieldCell {
+    private func editing(_ starts: Bool, _ view: NSView?) { ((view ?? controlView) as? AddressField)?.onEditing?(starts) }
+    override func edit(withFrame rect: NSRect, in controlView: NSView, editor: NSText, delegate: Any?, event: NSEvent?) {
+        editing(true, controlView)
+        super.edit(withFrame: rect, in: controlView, editor: editor, delegate: delegate, event: event)
+    }
+    override func select(withFrame rect: NSRect, in controlView: NSView, editor: NSText, delegate: Any?, start: Int, length: Int) {
+        editing(true, controlView)
+        super.select(withFrame: rect, in: controlView, editor: editor, delegate: delegate, start: start, length: length)
+    }
+    override func endEditing(_ editor: NSText) {
+        super.endEditing(editor)
+        editing(false, nil)
     }
 }
 
@@ -412,6 +434,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             breadcrumbs.centerYAnchor.constraint(equalTo: place.centerYAnchor)
         ])
         (address as? AddressField)?.onFocus = { [weak self] in self?.addressTookKeyboard() }
+        (address as? AddressField)?.onEditing = { [weak self] in self?.showTrail(!$0) }
         showTrail(true)
         let navigation = ExplorerStyle.stack([backButton, forwardButton, upButton, refresh, place, filter], spacing: 6)
         addBar(navigation, to: root, height: 54)
@@ -1141,7 +1164,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// of the tree opened as a list (the favorites, the recent folders, the cloud connections).
     private var locationHoldsItems: Bool {
         guard let url = workspace.activeTab?.session.history.current.url else { return false }
-        return url.isFileURL || RemoteLocation.parse(url) != nil
+        return url.explorerLocalItem != nil || RemoteLocation.parse(url) != nil
     }
 
     /// Whether the favorites or the recent folders open in the list hold, among `entries`, one of
@@ -1197,6 +1220,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// Navigates and selects `identities` (cleared filter, so they show), or keeps the remembered
     /// selection when nil.
     func navigate(_ action: NavigationAction, revealingAll identities: Set<String>?) {
+        // A ZIP opens as a folder, wherever the visit comes from (the list, the tree, the address).
+        if case .visit(let url) = action, let inside = ArchiveLocation.resolve(url) {
+            visit(.visit(inside), revealingAll: identities)
+            return
+        }
         if case .visit(let url) = action, entersSecureFolder(url, revealingAll: identities) { return }
         visit(action, revealingAll: identities)
     }
@@ -1294,9 +1322,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// `item` is the index in `visibleEntries` under the pointer, nil over no item.
     private func dropDestination(item: Int?, operation: NSTableView.DropOperation) -> URL? {
         if operation == .on, let item, visibleEntries[item].isLockedSecureFolder { return nil }
-        if operation == .on, let item, visibleEntries[item].canNavigate {
-            return visibleEntries[item].url
-        }
+        if operation == .on, let item, let folder = visibleEntries[item].browsingURL { return folder }
         return session.history.current.url
     }
     /// What a drop on the favorites open in the list does, as on the group in the tree: folders new
@@ -1332,7 +1358,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
         let result = tableDropOperation(tableView, info: info, row: row, operation: operation)
         let item = entryIndex(forRow: row)
-        let folder = operation == .on ? item.map { visibleEntries[$0] }.flatMap { $0.canNavigate ? $0 : nil } : nil
+        let folder = operation == .on ? item.map { visibleEntries[$0] }.flatMap { $0.browsingURL == nil ? nil : $0 } : nil
         springHover(folder != nil && !result.isEmpty && favoritesDrop(info, item: item, onFolder: true) == nil ? folder : nil)
         return result
     }
@@ -1340,7 +1366,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
                                     operation: NSTableView.DropOperation) -> NSDragOperation {
         guard !session.blocksInteraction else { return [] }
         let item = entryIndex(forRow: row)
-        let onFolder = operation == .on && item.map { visibleEntries[$0].canNavigate } == true
+        let onFolder = operation == .on && item.map { visibleEntries[$0].browsingURL != nil } == true
         switch favoritesDrop(info, item: item, onFolder: onFolder) {
         case .refuse?: return []
         case .place?:
@@ -1369,7 +1395,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         springDropped = true
         guard !session.blocksInteraction else { return false }
         let item = entryIndex(forRow: row)
-        let onFolder = operation == .on && item.map { visibleEntries[$0].canNavigate } == true
+        let onFolder = operation == .on && item.map { visibleEntries[$0].browsingURL != nil } == true
         switch favoritesDrop(info, item: item, onFolder: onFolder) {
         case .refuse?: return false
         case .place(let folders, let index)?: return ExplorerStyle.folderShortcuts.placeFavorites(folders, at: index)
@@ -1657,7 +1683,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     /// The trail of folders shows while the address is not being edited; the text of the field
-    /// is still there underneath, unseen, for everything that reads it.
+    /// is still there underneath, unseen, for everything that reads it. Only the field says when
+    /// editing starts and ends (`onEditing`), so the two never show together.
     private func showTrail(_ show: Bool) {
         breadcrumbs.isHidden = !show
         address.textColor = show ? .clear : .labelColor
@@ -1917,7 +1944,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     static let cutIconAlpha: CGFloat = 0.5
 
     /// Back from another app, which may have copied something: a cut no longer on the clipboard un-fades.
-    @objc private func applicationBecameActive(_ notification: Notification) { FileCommands.shared.clipboardMayHaveChanged() }
+    /// It may also have saved a file opened from a ZIP.
+    @objc private func applicationBecameActive(_ notification: Notification) {
+        FileCommands.shared.clipboardMayHaveChanged()
+        FileCommands.shared.openedCopiesMayHaveChanged()
+    }
 
     @objc private func cutChanged(_ notification: Notification) {
         let column = table.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
@@ -2057,7 +2088,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     private func gridDrop(_ info: any NSDraggingInfo) -> (destination: URL, folderRow: Int?)? {
         let index = gridIndex(under: info)
         let item = gridEntryIndex(index)
-        let onFolder = item.map { visibleEntries[$0].canNavigate } == true
+        let onFolder = item.map { visibleEntries[$0].browsingURL != nil } == true
         guard let destination = dropDestination(item: item, operation: .on) else { return nil }
         return (destination, onFolder ? index : nil)
     }
@@ -2071,7 +2102,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
                         dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
         let result = gridDropOperation(draggingInfo, proposedIndexPath: proposedDropIndexPath, dropOperation: proposedDropOperation)
         let item = gridEntryIndex(gridIndex(under: draggingInfo))
-        let folder = item.map { visibleEntries[$0] }.flatMap { $0.canNavigate ? $0 : nil }
+        let folder = item.map { visibleEntries[$0] }.flatMap { $0.browsingURL == nil ? nil : $0 }
         springHover(folder != nil && !result.isEmpty && favoritesDrop(draggingInfo, item: item, onFolder: true) == nil ? folder : nil)
         return result
     }
@@ -2081,7 +2112,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard !session.blocksInteraction else { return [] }
         let hovered = gridIndex(under: draggingInfo)
         let item = gridEntryIndex(hovered)
-        let onFolder = item.map { visibleEntries[$0].canNavigate } == true
+        let onFolder = item.map { visibleEntries[$0].browsingURL != nil } == true
         switch favoritesDrop(draggingInfo, item: item, onFolder: onFolder) {
         case .refuse?: return []
         case .place?:
@@ -2108,7 +2139,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         springDropped = true
         guard !session.blocksInteraction else { return false }
         let item = gridEntryIndex(gridIndex(under: draggingInfo))
-        let onFolder = item.map { visibleEntries[$0].canNavigate } == true
+        let onFolder = item.map { visibleEntries[$0].browsingURL != nil } == true
         switch favoritesDrop(draggingInfo, item: item, onFolder: onFolder) {
         case .refuse?: return false
         case .place(let folders, let index)?: return ExplorerStyle.folderShortcuts.placeFavorites(folders, at: index)
@@ -2250,21 +2281,21 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         let index: Int?
         if gridScroll.isHidden { index = entryIndex(forRow: table.row(at: table.convert(location, from: nil))) }
         else { index = gridEntryIndex(grid.currentGeometry.index(at: grid.convert(location, from: nil))) }
-        guard let index, visibleEntries[index].canNavigate else { return nil }
+        guard let index, visibleEntries[index].browsingURL != nil else { return nil }
         return visibleEntries[index]
     }
 
     private func springOpen(_ id: String) {
-        guard !session.blocksInteraction, let entry = visibleEntries.first(where: { $0.id == id }), entry.canNavigate else { return }
+        guard !session.blocksInteraction, let entry = visibleEntries.first(where: { $0.id == id }), let place = entry.browsingURL else { return }
         guard let tab = workspace.activeID else { return }
         if springTrail == nil { springTrail = SpringOrigin(tab: tab) }
         if springTrail?.folders[tab] == nil {
             rememberView()
             springTrail?.folders[tab] = (SpringTrail(origin: session.history), "")
         }
-        navigate(.visit(entry.url))
+        navigate(.visit(place))
         // The folder asked for: the history commits it only once its listing is read.
-        springTrail?.folders[tab]?.last = LocationSnapshot(url: entry.url).url.explorerIdentity
+        springTrail?.folders[tab]?.last = LocationSnapshot(url: place).url.explorerIdentity
         springHovered = nil
     }
 
@@ -2856,7 +2887,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         case #selector(renameFile), #selector(renameInList):
             // Several items of one folder go to the batch rename sheet.
             // One item on an SFTP server too; several only on this Mac (the batch sheet is local).
-            let oneOnServer = changeable.count == 1 && SFTPBrowsing.isSFTP(changeable[0].url)
+            let oneOnServer = changeable.count == 1 && SFTPBrowsing.handles(changeable[0].url)
             return (local || oneOnServer) && !session.blocksInteraction && (changeable.count == 1 || (changeable.count > 1 && Self.oneFolder(changeable)))
         case #selector(pasteFiles):
             guard menuItem.menu === table.menu || acceptsFileCommands || fromToolbar(menuItem) || fromTree(menuItem),
@@ -2876,7 +2907,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         case #selector(openWith), #selector(openWithApplication(_:)): return local && !entries.isEmpty && entries.allSatisfy { !$0.canNavigate }
         case #selector(changeDefaultApplication): return local && OpenWithMenu.canOpen(entries) && OpenWithMenu.sharedKind(entries) != nil
         case #selector(editWithSuiteEditor(_:)): return !session.blocksInteraction
-        case #selector(openSelectedInNewTab): return entries.count == 1 && entries[0].canNavigate
+        case #selector(openSelectedInNewTab): return entries.count == 1 && entries[0].browsingURL != nil
         case #selector(copyPath): return !entries.isEmpty
         #if !APP_STORE
         case #selector(protectFolder): return !changeable.isEmpty && local
@@ -2919,8 +2950,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         if !contextEntries.isEmpty {
             // The tree's menu creates inside the folder clicked there.
-            if menu === treeMenu, contextEntries.count == 1, let folder = contextEntries.first, folder.canNavigate, !folder.isLockedSecureFolder {
-                menu.addItem(newSubmenuItem(in: folder.url))
+            if menu === treeMenu, contextEntries.count == 1, let folder = contextEntries.first?.browsingURL {
+                menu.addItem(newSubmenuItem(in: folder))
                 menu.addItem(.separator())
             }
             item("command.cut_files", #selector(cutFiles), "scissors")
@@ -2931,7 +2962,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             }
             if contextEntries.allSatisfy({ $0.url.isFileURL }) { item("search.tags_edit", #selector(editFinderTags), "tag") }
             item("command.share", #selector(shareFiles), "square.and.arrow.up")
-            if contextEntries.count == 1 && contextEntries[0].canNavigate {
+            if contextEntries.count == 1 && contextEntries[0].browsingURL != nil {
                 item("command.paste_files", #selector(pasteFiles), "doc.on.clipboard")
             }
             if contextEntries.count == 1, let entry = contextEntries.first, entry.url.isFileURL {
@@ -3170,8 +3201,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func pasteDestination(_ sender: Any?) -> URL? {
         let entries = commandEntries(sender)
         // Nothing is pasted into the package of a locked protected folder.
-        if fromTree(sender) { return entries.first.flatMap { $0.canNavigate ? $0.url : nil } }
-        if (sender as? NSMenuItem)?.menu === table.menu, entries.count == 1, entries[0].canNavigate { return entries[0].url }
+        if fromTree(sender) { return entries.first?.browsingURL }
+        if (sender as? NSMenuItem)?.menu === table.menu, entries.count == 1, let folder = entries[0].browsingURL { return folder }
         // Nothing goes into the folder behind the "no access" panel.
         return deniedFolder == nil ? session.history.current.url : nil
     }
@@ -3184,7 +3215,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         return selectedTableEntries()
     }
 
-    private func selectedTableEntries() -> [FileEntry] {
+    func selectedTableEntries() -> [FileEntry] {
         selectedListEntries
     }
     @objc func cutFiles(_ sender: Any?) {
@@ -3392,7 +3423,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
-        if notification.object as? NSTextField === address { addressSuggestions.dismiss(); showTrail(true) }
+        if notification.object as? NSTextField === address { addressSuggestions.dismiss() }
         if let field = inlineRename?.field, notification.object as? NSTextField === field { endInlineRename() }
     }
 
@@ -3533,7 +3564,12 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         let destination = fromTree(sender) || !locationHoldsItems ? entries.first?.url.deletingLastPathComponent() : session.history.current.url
         if let destination { FileCommands.shared.claim(self); FileCommands.shared.compress(entries, in: destination) }
     }
-    @objc func extractFile(_ sender: Any?) { if let entry = commandEntries(sender).first { FileCommands.shared.claim(self); FileCommands.shared.extract(entry, in: session.history.current.url) } }
+    @objc func extractFile(_ sender: Any?) { if let entry = commandEntries(sender).first {
+        // Beside the list's folder, as always; for a ZIP of the tree, or seen from inside one, beside itself.
+        let here = session.history.current.url
+        FileCommands.shared.claim(self)
+        FileCommands.shared.extract(entry, in: fromTree(sender) || !here.isFileURL ? entry.url.deletingLastPathComponent() : here)
+    } }
     @objc func properties(_ sender: Any?) {
         let entries = commandEntries(sender)
         if entries.count > 1 { FileCommands.shared.claim(self); FileCommands.shared.properties(entries) }
@@ -3615,11 +3651,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     /// The folder, `url` itself or one above it, whose identity is among `ids`.
     static func ancestor(of url: URL, among ids: Set<String>) -> URL? {
-        guard url.isFileURL else { return nil }
-        var item = url.standardizedFileURL
-        while item.path != "/", item.pathComponents.count > 1 {
-            if ids.contains(item.explorerIdentity) { return item }
-            item = item.deletingLastPathComponent()
+        guard url.explorerLocalItem != nil else { return nil }
+        var item = url.explorerNormalized
+        while !item.explorerIsRoot, item.pathComponents.count > 1 {
+            if ids.contains(item.explorerListedIdentity) { return item }
+            item = item.explorerParent
         }
         return nil
     }
@@ -3629,9 +3665,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         // follows it to its new name.
         let current = session.history.current.url
         if let old = Self.ancestor(of: current, among: [entry.id]) {
-            let rest = String(current.standardizedFileURL.path.dropFirst(old.path.count))
-            let renamedPath = old.deletingLastPathComponent().appendingPathComponent(name).path + rest
-            navigate(.visit(URL(fileURLWithPath: renamedPath, isDirectory: true)))
+            navigate(.visit(current.explorerRenaming(old, to: name)))
         }
         let renamed = entry.renamed(to: name)
         for tab in workspace.tabs where tab.id != workspace.activeID { tab.session.replace(entry.id, with: renamed) }
@@ -3663,18 +3697,22 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         // elsewhere, an undo): the list goes to the nearest folder above it that is still there.
         // Asked away from the main thread: a network volume that stopped answering must not hold
         // the window back.
-        let open = session.history.current.url
-        if open.isFileURL {
+        let shown = session.history.current.url
+        if let open = shown.explorerLocalItem {
             let tabID = workspace.activeID
             Task { [weak self] in
                 let above = await Task.detached(priority: .userInitiated) { () -> URL? in
-                    guard !FileManager.default.fileExists(atPath: open.path) else { return nil }
+                    guard !FileManager.default.fileExists(atPath: open.path) else {
+                        // Inside a ZIP, the folder open may be gone with the ZIP still there (an undo).
+                        guard let inside = ArchiveLocation.parse(shown), !inside.key.isEmpty else { return nil }
+                        return await ArchiveFileSystem.nearestFolder(to: inside).flatMap { $0.explorerIdentity == shown.explorerIdentity ? nil : $0 }
+                    }
                     var above = open.standardizedFileURL.deletingLastPathComponent()
                     while above.pathComponents.count > 1, !FileManager.default.fileExists(atPath: above.path) { above.deleteLastPathComponent() }
                     return above
                 }.value
                 guard let self, let above, self.workspace.activeID == tabID,
-                      self.session.history.current.url.explorerIdentity == open.explorerIdentity else { return }
+                      self.session.history.current.url.explorerIdentity == shown.explorerIdentity else { return }
                 self.navigate(.visit(above))
             }
         }
@@ -3756,7 +3794,9 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             errorLabel.isHidden = false
             return
         }
-        if let (folder, file) = AddressParser.fileToReveal(url) {
+        if ArchiveLocation.resolve(url) != nil {
+            navigate(.visit(url))
+        } else if let (folder, file) = AddressParser.fileToReveal(url) {
             navigate(.visit(folder), revealing: file)
         } else {
             navigate(.visit(url))
@@ -3793,7 +3833,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         guard let item = (sender is NSMenuItem ? clickedEntryIndex : nil) ?? selectedEntryIndex else { return }
         let entry = visibleEntries[item]
         if entry.isLockedSecureFolder, let vault = entry.secureFolderURL { enterSecureFolder(vault) }
-        else if entry.canNavigate { navigate(.visit(entry.url)) }
+        else if let place = entry.browsingURL { navigate(.visit(place)) }
         else if !entry.url.isFileURL { FileCommands.shared.openRemote(entry) }
         // isAliasFile is true for symbolic links too; a link keeps the usual way (the player gets the folder).
         else if entry.isAlias && !entry.isSymbolicLink { openAlias(entry) }
@@ -3830,7 +3870,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     private func openResolvedFile(_ url: URL) {
         let entry = FileEntry(url: url, name: url.lastPathComponent, isDirectory: false)
-        if let application = suiteEditorApplication(opening: entry) { FileCommands.shared.open([url], withApplicationAt: application) }
+        if let place = entry.browsingURL { navigate(.visit(place)) }
+        else if let application = suiteEditorApplication(opening: entry) { FileCommands.shared.open([url], withApplicationAt: application) }
         else if MediaKind.detect(entry) != nil, let onOpenMedia { onOpenMedia([entry], url) }
         else if !NSWorkspace.shared.open(url) {
             errorLabel.stringValue = L10n.format("error.open_file", entry.name)
@@ -3841,11 +3882,11 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     @objc func openSelectedInNewTab(_ sender: Any?) {
         guard !session.blocksInteraction else { return }
         if fromTree(sender) {
-            if let entry = commandEntries(sender).first, entry.canNavigate { addTab(at: entry.url) }
+            if let place = commandEntries(sender).first?.browsingURL { addTab(at: place) }
             return
         }
-        guard let item = (sender is NSMenuItem ? clickedEntryIndex : nil) ?? selectedEntryIndex, visibleEntries[item].canNavigate else { return }
-        addTab(at: visibleEntries[item].url)
+        guard let item = (sender is NSMenuItem ? clickedEntryIndex : nil) ?? selectedEntryIndex, let place = visibleEntries[item].browsingURL else { return }
+        addTab(at: place)
     }
 
     @discardableResult
@@ -3951,7 +3992,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             select.alignment = .left
             select.font = ExplorerStyle.font(.bars)
             let group = FolderShortcutGroup(url: url)
-            let symbol = tab.session.isLoading ? "clock" : url.isFileURL ? "folder" : group == .favorites ? "star" : group == .recents ? "clock.arrow.circlepath" : "cloud"
+            let symbol = tab.session.isLoading ? "clock" : url.isFileURL ? "folder" : ArchiveLocation.parse(url) != nil ? "doc.zipper" : group == .favorites ? "star" : group == .recents ? "clock.arrow.circlepath" : "cloud"
             select.image = ExplorerStyle.symbol(symbol, description: group?.title ?? L10n.text("kind.folder"))
             select.imagePosition = .imageLeading
             select.toolTip = CloudAccounts.shared.address(for: url)
@@ -4168,7 +4209,8 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     func concealSecureFolders(_ roots: [URL]) {
         searchWindow?.close(); searchWindow = nil
         vaultPresentationGeneration += 1
-        func inside(_ url: URL) -> URL? { roots.first { SecureFolderCommands.contains(url, in: $0) } }
+        // A ZIP open as a folder goes with the protected folder it is in.
+        func inside(_ url: URL) -> URL? { url.explorerLocalItem.flatMap { item in roots.first { SecureFolderCommands.contains(item, in: $0) } } }
         for sheet in window?.sheets ?? [] {
             if let url = sheet.representedURL, inside(url) != nil {
                 window?.endSheet(sheet, returnCode: .cancel)
@@ -4268,7 +4310,6 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
     /// address shows the trail. The key loop itself stays AppKit's, for Tab to walk the controls.
     private var gaveListTheKeyboard = false
     private func addressTookKeyboard() {
-        showTrail(false)
         guard !gaveListTheKeyboard else { return }
         gaveListTheKeyboard = true
         let cause = NSApp.currentEvent?.type

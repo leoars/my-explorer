@@ -9,6 +9,8 @@ public struct LocationSnapshot: Equatable, Sendable {
     public init(url: URL, selectedPaths: Set<String> = [], scrollOffset: Double = 0) {
         if let location = RemoteLocation.parse(url), !location.key.isEmpty, !location.key.hasSuffix("/") {
             self.url = RemoteLocation.url(connectionID: location.connectionID, key: location.key + "/")
+        } else if let inside = ArchiveLocation.parse(url) {
+            self.url = ArchiveLocation(archive: inside.archive, key: inside.key.isEmpty || inside.key.hasSuffix("/") ? inside.key : inside.key + "/").url
         } else { self.url = url.explorerNormalized }
         self.selectedPaths = selectedPaths
         self.scrollOffset = scrollOffset
@@ -73,7 +75,7 @@ public struct NavigationHistory: Equatable, Sendable {
         let parent = child.explorerParent
         guard !child.explorerIsRoot else { return }
         visit(parent)
-        current.selectedPaths = [child.explorerIdentity]
+        current.selectedPaths = [child.explorerListedIdentity]
     }
 }
 

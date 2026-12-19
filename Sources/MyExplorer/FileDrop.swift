@@ -35,7 +35,8 @@ enum FileDrop {
         let sameVolume = local && destinationVolume != nil && Set(urls.map { $0.deletingLastPathComponent() }).allSatisfy {
             volume(of: $0) == destinationVolume
         }
-        let prefersMove = local ? modifiers.contains(.command) || sameVolume : !destination.isFileURL
+        // Into or out of a ZIP a drag copies, as in Windows; Command moves.
+        let prefersMove = FileCommands.shared.crossesArchive(urls, to: destination) ? modifiers.contains(.command) : local ? modifiers.contains(.command) || sameVolume : !destination.isFileURL
         let move = prefersMove && !wantsCopy && allowed.contains(.move)
         if move && FileCommands.shared.canTransfer(urls, to: destination, move: true) { return .move }
         if allowed.contains(.copy) && FileCommands.shared.canTransfer(urls, to: destination, move: false) { return .copy }

@@ -1552,7 +1552,7 @@ cd "$SRCROOT"
 for strings in Resources/*.lproj/InfoPlist.strings; do
   locale_dir="$(basename "$(dirname "$strings")")"
   mkdir -p "$res/$locale_dir"
-  cp "$strings" "$res/$locale_dir/"
+  sed '/"NSCameraUsageDescription"/d' "$strings" &gt; "$res/$locale_dir/InfoPlist.strings"
 done
 cp Resources/AppIcon.icns LICENSE THIRD_PARTY_NOTICES.md Store/PrivacyInfo.xcprivacy "$res/"
 # Xcode names the package's resource bundle after the folder that holds the package
@@ -2023,9 +2023,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.12</string>
+				<string>1.0.13</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>78</string>
+				<string>80</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>
@@ -2061,9 +2061,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.12</string>
+				<string>1.0.13</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>78</string>
+				<string>80</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>

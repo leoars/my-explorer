@@ -19,10 +19,15 @@ enum SFTPBrowsing {
     /// asked for them, so the question about a key may be shown).
     static let transfers = RemoteTransferService { id in try await sessions.session(id, interactive: true) }
 
-    @MainActor static func connection(of url: URL) -> UUID? {
-        guard isSFTP(url) else { return nil }
-        return RemoteLocation.parse(url)?.connectionID
+    /// Whether the place goes through `transfers`: on an SFTP server or inside a ZIP of this Mac.
+    @MainActor static func handles(_ url: URL) -> Bool { ArchiveLocation.parse(url) != nil || isSFTP(url) }
+    /// The server or the ZIP a place is in: items move only within one of them.
+    @MainActor static func container(of url: URL) -> String? {
+        if let inside = ArchiveLocation.parse(url) { return inside.archive.path }
+        return isSFTP(url) ? RemoteLocation.parse(url)?.connectionID.uuidString : nil
     }
+    /// The place's path in its server or ZIP; empty for the top.
+    static func key(of url: URL) -> String? { ArchiveLocation.parse(url)?.key ?? RemoteLocation.parse(url)?.key }
 
     static let sessions = RemoteSessions(isConnectionLost: { ($0 as? SFTPError) == .connectionLost }) { id, interactive in
         let (connection, window) = await MainActor.run { () -> (CloudConnection?, NSWindow?) in
@@ -73,6 +78,11 @@ enum SFTPBrowsing {
 
     /// Downloads a file to `destination`, a new local file.
     static func download(_ url: URL, to destination: URL, progress: RemoteProgress?) async throws {
+        if let inside = ArchiveLocation.parse(url) {
+            do { try await ArchiveFileSystem(archive: inside.archive).download(inside.key, to: destination, progress: progress) }
+            catch { throw await ArchiveBrowsing.presentable(error) }
+            return
+        }
         guard let location = RemoteLocation.parse(url) else { throw CloudFailure(.invalidConfiguration) }
         do {
             try await sessions.read(location.connectionID, interactive: true) { session in
@@ -91,5 +101,31 @@ enum SFTPBrowsing {
         var message = await SFTPMessages.text(for: error)
         if (error as? SFTPError) == .authenticationFailed { message += " " + (await L10n.text("sftp.error.check_settings")) }
         return SFTPFailure(underlying: error, presentableMessage: message)
+    }
+}
+
+/// Browsing a ZIP of this Mac as a folder.
+enum ArchiveBrowsing {
+    static func list(_ location: ArchiveLocation, showHidden: Bool) async throws -> [FileEntry] {
+        guard (try? location.archive.checkResourceIsReachable()) == true else { throw CocoaError(.fileReadNoSuchFile) }
+        do {
+            let items = try await ArchiveFileSystem(archive: location.archive).list("/" + location.key)
+            return EntryOrdering.sorted(items.compactMap { item in
+                // "__MACOSX" holds the Finder's own notes about the other items.
+                guard showHidden || !item.name.hasPrefix(".") && item.name != "__MACOSX" else { return nil }
+                return FileEntry(url: ArchiveLocation(archive: location.archive, key: location.key + item.name + (item.isDirectory ? "/" : "")).url,
+                                 name: item.name, isDirectory: item.isDirectory, isSymbolicLink: item.isSymbolicLink,
+                                 size: item.size, modified: item.modified)
+            })
+        } catch { throw await presentable(error) }
+    }
+
+    /// An error of a ZIP with the message the person reads.
+    @MainActor static func presentable(_ error: Error) -> Error {
+        guard let failure = error as? ArchiveFailure else { return error }
+        return failure.reason == .cancelled ? CancellationError() : SFTPFailure(underlying: error, presentableMessage: message(for: failure))
+    }
+    @MainActor static func message(for failure: ArchiveFailure) -> String {
+        L10n.text(failure.reason == .limitExceeded ? "zip.error.limit" : "archive.error.\(failure.reason.rawValue)")
     }
 }

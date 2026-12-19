@@ -27,6 +27,7 @@ extension URL {
     public var explorerIdentity: String { isFileURL ? standardizedFileURL.path : absoluteString }
     public var explorerNormalized: URL { isFileURL ? standardizedFileURL : self }
     public var explorerParent: URL {
+        if let inside = ArchiveLocation.parse(self) { return inside.parent }
         guard let location = RemoteLocation.parse(self) else { return deletingLastPathComponent() }
         let components = location.key.split(separator: "/", omittingEmptySubsequences: false)
         let nameParts = location.key.hasSuffix("/") ? Array(components.dropLast()) : components
@@ -35,6 +36,7 @@ extension URL {
     }
     public var explorerIsRoot: Bool {
         if let location = RemoteLocation.parse(self) { return location.key.isEmpty }
+        if scheme == ArchiveLocation.scheme { return false }
         return path == "/" || path.isEmpty
     }
 }

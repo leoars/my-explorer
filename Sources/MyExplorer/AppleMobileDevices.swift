@@ -29,7 +29,9 @@ final class AppleMobileDevices: DialogWindowController {
     private let guide = NSTextField(wrappingLabelWithString: "")
     private let finder = NSButton()
     private let photos = NSButton()
+    #if !APP_STORE
     private var importer: DevicePhotoImporter?
+    #endif
     private var observation: Task<Void, Never>?
 
     init() {
@@ -73,7 +75,9 @@ final class AppleMobileDevices: DialogWindowController {
         guide.stringValue = L10n.text("devices.guide")
         finder.title = L10n.text("devices.finder")
         photos.title = L10n.text("devices.import")
+        #if !APP_STORE
         importer?.window?.title = photos.title
+        #endif
     }
 
     override func showWindow(_ sender: Any?) {
@@ -93,6 +97,10 @@ final class AppleMobileDevices: DialogWindowController {
     func windowWillClose(_ notification: Notification) { observation?.cancel(); observation = nil }
 
     @objc private func openSystemApp(_ sender: NSButton) {
+        #if APP_STORE
+        // Image Capture owns the device session and lets the user choose the destination.
+        let identifier = sender === photos ? "com.apple.Image_Capture" : "com.apple.finder"
+        #else
         if sender === photos {
             if importer == nil {
                 importer = DevicePhotoImporter()
@@ -102,6 +110,7 @@ final class AppleMobileDevices: DialogWindowController {
             return
         }
         let identifier = "com.apple.finder"
+        #endif
         guard let target = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else {
             if let window { window.presentError(CocoaError(.fileNoSuchFile)) }
             return

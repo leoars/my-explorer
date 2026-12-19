@@ -8,15 +8,18 @@ import CryptoKit
 public actor LocalTransferService {
     private var history: [LocalTransferRecord] = []
     private let historyLimit: Int
+    private let archiveBudget: Int64
     /// Transfers run together (the operation gate keeps them off each other's items); an Undo or
     /// the clearing of the history runs alone.
     private var transfers = 0
     private var exclusive = false
     private let hooks: LocalTransferHooks
     private var retainedRecoveryRoots: Set<String> = []
-    public init(historyLimit: Int = 20) { self.historyLimit = min(100, max(1, historyLimit)); hooks = LocalTransferHooks() }
+    public init(historyLimit: Int = 20, archiveBudget: Int64 = 4 << 30) {
+        self.historyLimit = min(100, max(1, historyLimit)); self.archiveBudget = archiveBudget; hooks = LocalTransferHooks()
+    }
     init(historyLimit: Int = 20, hooks: LocalTransferHooks) {
-        self.historyLimit = min(100, max(1, historyLimit)); self.hooks = hooks
+        self.historyLimit = min(100, max(1, historyLimit)); archiveBudget = 4 << 30; self.hooks = hooks
     }
     public var canUndo: Bool { !history.isEmpty && transfers == 0 && !exclusive }
     public var undoKind: LocalTransferKind? { history.last?.kind }
@@ -24,7 +27,7 @@ public actor LocalTransferService {
     public func transfer(sources: [URL], to destination: URL, move: Bool,
                          resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
                          progress: (@Sendable (StorageTransferProgress) -> Void)? = nil,
-                         control: LocalTransferControl = LocalTransferControl()) async throws -> [URL] {
+                         control: LocalTransferControl = LocalTransferControl(), group: UUID? = nil) async throws -> [URL] {
         guard !exclusive else { throw LocalTransferFailure(.busy) }
         transfers += 1; defer { transfers -= 1 }
         var actions: [LocalTransferAction] = [], completed: [URL] = []
@@ -42,11 +45,11 @@ public actor LocalTransferService {
                     parent: prepared.parent, resolver: resolveConflict, tracker: tracker, control: control)
                 if let action { actions.append(action); completed.append(action.destination) }
             }
-            if !actions.isEmpty { await appendRecord(LocalTransferRecord(kind: move ? .move : .copy, actions: actions)) }
+            if !actions.isEmpty { await appendRecord(LocalTransferRecord(kind: move ? .move : .copy, actions: actions, trashGroup: group)) }
             return completed
         } catch {
             retainRecovery(from: error)
-            if !actions.isEmpty { await appendRecord(LocalTransferRecord(kind: move ? .move : .copy, actions: actions)) }
+            if !actions.isEmpty { await appendRecord(LocalTransferRecord(kind: move ? .move : .copy, actions: actions, trashGroup: group)) }
             let failure = error as? LocalTransferFailure
             throw LocalTransferFailure(failure?.reason ?? (Task.isCancelled ? .cancelled : .io),
                                        completed: completed + (failure?.completed ?? []),
@@ -83,6 +86,11 @@ public actor LocalTransferService {
         guard transfers == 0, !exclusive else { throw LocalTransferFailure(.busy) }
         guard var record = history.last else { throw LocalTransferFailure(.undoUnavailable) }
         exclusive = true; defer { exclusive = false }
+        if !record.archives.isEmpty {
+            let restored = try await undoArchives(resolveConflict: resolveTrashConflict, control: control)
+            guard let rest = history.last, rest.trashGroup == record.trashGroup, !rest.actions.isEmpty else { return restored }
+            record = rest
+        }
         if record.kind == .trash {
             return try await restoreTrash(record, resolveConflict: resolveTrashConflict, control: control)
         }
@@ -117,6 +125,101 @@ public actor LocalTransferService {
                                        recoveryLocations: failure?.recoveryLocations ?? [])
         }
     }
+
+    /// The ZIPs, and what went from the disk into them, as they were. The copies the operation left
+    /// on the disk (`actions`) stay for the caller, which only then takes them away.
+    private func undoArchives(resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
+                              control: LocalTransferControl) async throws -> [URL] {
+        guard let record = history.last else { throw LocalTransferFailure(.undoUnavailable) }
+        // Everything is checked before anything changes.
+        let changes = record.archives, actions = record.actions
+        do {
+            try await Self.worker(control) {
+                var projected: [String: ArchiveService.Stamp] = [:]
+                for change in changes.reversed() {
+                    guard let now = projected[change.archive.path] ?? ArchiveChange.stamp(change.archive) else { throw LocalTransferFailure(.io) }
+                    guard now == change.after, ArchiveChange.stamp(change.backup) == change.before else { throw LocalTransferFailure(.changed) }
+                    projected[change.archive.path] = change.before
+                }
+                try LocalTransferFS.validateUndo(actions, control: control)
+            }
+        } catch let failure as LocalTransferFailure where failure.reason == .changed {
+            // Written by another program: that state cannot come back, and keeping the record would
+            // hold every earlier one behind it.
+            if changes.contains(where: { change in ArchiveChange.stamp(change.archive).map { now in !changes.contains { $0.after == now } } ?? false }) {
+                if let group = record.trashGroup { forget(group) }
+            }
+            throw failure
+        }
+        var completed: [URL] = []
+        if !record.trashed.isEmpty {
+            do { completed += try await restoreTrash(record, resolveConflict: resolveConflict, control: control) }
+            catch let failure as LocalTransferFailure where failure.reason == .trashUnavailable {
+                // No longer in the Trash: the ZIP has the only copy, and must never go back to what it was.
+                if let group = record.trashGroup { forget(group) }
+                throw failure
+            }
+        }
+        for change in changes.reversed() {
+            try await Self.worker(control) { try change.restore() }
+            // Another operation may have been recorded meanwhile (`undoCreation`).
+            if let index = history.firstIndex(where: { $0.trashGroup == record.trashGroup }) { history[index].archives.removeLast() }
+            completed.append(change.archive.deletingLastPathComponent())
+        }
+        history.removeAll { $0.trashGroup == record.trashGroup && $0.isSpent }
+        return Array(Set(completed))
+    }
+
+    /// Keeps the ZIPs an operation wrote for Undo. `group` joins them to what the same operation
+    /// already recorded (the copies it left on the disk).
+    public func record(_ journal: ArchiveJournal, kind: LocalTransferKind, group: UUID? = nil, creating folder: URL? = nil) async {
+        let changes = journal.take()
+        guard !changes.isEmpty else { return }
+        if let group, let index = history.lastIndex(where: { $0.trashGroup == group }) {
+            var record = history.remove(at: index)
+            record.kind = kind
+            record.archives += changes
+            history.append(record)
+        } else {
+            await appendRecord(LocalTransferRecord(kind: kind, actions: [], trashGroup: group ?? UUID(), archives: changes, created: folder))
+        }
+        await trimArchives()
+    }
+    /// An operation that can no longer be taken back.
+    func forget(_ group: UUID) {
+        for record in history where record.trashGroup == group { LocalTransferFS.discard(record, retaining: retainedRecoveryRoots) }
+        history.removeAll { $0.trashGroup == group }
+    }
+    /// Whole ZIPs are kept, so their size is limited too. The last one always stays.
+    private func trimArchives() async {
+        func size(_ record: LocalTransferRecord) -> Int64 { record.archives.reduce(0) { $0 + $1.before.size } }
+        while history.reduce(0, { $0 + size($1) }) > archiveBudget,
+              history.filter({ !$0.archives.isEmpty }).count > 1, let first = history.firstIndex(where: { !$0.archives.isEmpty }) {
+            // In order: what came before it goes too, since Undo would otherwise skip over it.
+            let old = Array(history[...first]), retained = retainedRecoveryRoots
+            history.removeSubrange(...first)
+            await Task.detached { for record in old { LocalTransferFS.discard(record, retaining: retained) } }.value
+        }
+    }
+    /// Escape right after New Folder in a ZIP: takes the creation back, if nothing came after it.
+    /// It only touches that ZIP, so operations on other items go on.
+    public func undoCreation(of folder: URL) async throws -> Bool {
+        guard !exclusive, let last = history.last, last.created == folder, last.actions.isEmpty, last.trashed.isEmpty else { return false }
+        _ = try await undoArchives(resolveConflict: { _ in .cancel }, control: LocalTransferControl())
+        return true
+    }
+    /// A ZIP (or a folder above it) took another name here: its changes can still be taken back.
+    public func renamed(_ item: URL, to target: URL) {
+        let old = item.standardizedFileURL.path, new = target.standardizedFileURL.path
+        for record in history.indices {
+            for index in history[record].archives.indices {
+                let path = history[record].archives[index].archive.standardizedFileURL.path
+                guard path == old || path.hasPrefix(old + "/") else { continue }
+                history[record].archives[index].archive = URL(fileURLWithPath: new + path.dropFirst(old.count))
+            }
+        }
+    }
+    static func recoveryRoot(in folder: URL) throws -> URL { try LocalTransferFS.makeRoot(in: folder) }
 
     private func restoreTrash(_ record: LocalTransferRecord,
                               resolveConflict: @escaping @Sendable (StorageConflict) async -> StorageConflictChoice,
@@ -167,12 +270,12 @@ public actor LocalTransferService {
                 completed.append(destination)
             }
         } catch {
-            history.removeAll { $0.trashGroup == record.trashGroup && $0.trashed.isEmpty && $0.s3Items.isEmpty }
+            history.removeAll { $0.trashGroup == record.trashGroup && $0.isSpent }
             if !completed.isEmpty { await rebaseHistory() }
             if completed.isEmpty, let cloudError = error as? CloudFailure { throw cloudError }
             throw LocalTransferFailure((error as? LocalTransferFailure)?.reason ?? .io, completed: completed)
         }
-        history.removeAll { $0.trashGroup == record.trashGroup && $0.trashed.isEmpty && $0.s3Items.isEmpty }
+        history.removeAll { $0.trashGroup == record.trashGroup && $0.isSpent }
         await rebaseHistory()
         return completed
     }
@@ -181,7 +284,7 @@ public actor LocalTransferService {
         for index in history.indices where history[index].kind == .trash {
             history[index].trashed.removeAll { $0.location.standardizedFileURL.path == location.standardizedFileURL.path }
         }
-        history.removeAll { $0.kind == .trash && $0.trashed.isEmpty && $0.s3Items.isEmpty }
+        history.removeAll { $0.kind == .trash && $0.isSpent }
         await rebaseHistory()
     }
 
@@ -375,11 +478,16 @@ private struct LocalTransferSource: Sendable {
 }
 private struct LocalTransferRoots: Sendable { let destination: URL; let source: URL? }
 private struct LocalTransferRecord: Sendable {
-    let kind: LocalTransferKind
+    var kind: LocalTransferKind
     var actions: [LocalTransferAction]
     var trashGroup: UUID? = nil
     var trashed: [TrashedItem] = []
     var s3Items: [S3DeletedItem] = []
+    /// ZIPs written anew, in order.
+    var archives: [ArchiveChange] = []
+    /// The folder this operation made inside a ZIP.
+    var created: URL? = nil
+    var isSpent: Bool { actions.isEmpty && trashed.isEmpty && s3Items.isEmpty && archives.isEmpty }
 }
 private struct LocalTransferAction: Sendable {
     let source: URL
@@ -475,7 +583,9 @@ private struct LocalTransferSnapshot: Equatable, Sendable {
 }
 
 private enum LocalTransferFS {
-    static let kernelProvenanceAttribute = "com.apple.provenance"
+    /// Stamped by the system, which user code cannot do: provenance on what the running app renames
+    /// or writes, macl on what goes through the Trash.
+    static let systemAttributes: Set<String> = ["com.apple.provenance", "com.apple.macl"]
     static func normalized(_ url: URL) -> URL {
         url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.appendingPathComponent(url.lastPathComponent)
     }
@@ -592,10 +702,9 @@ private enum LocalTransferFS {
         var hash = SHA256()
         var quarantine: Data?
         for name in split {
-            // The kernel stamps com.apple.provenance on items the running app renames or writes, and
-            // user code cannot set it. It is not item content: comparing it made our own rename
+            // Not item content: comparing them made our own rename, or a file back from the Trash,
             // look like an external change.
-            if name == LocalTransferFS.kernelProvenanceAttribute { continue }
+            if LocalTransferFS.systemAttributes.contains(name) { continue }
             let size = getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW)
             guard size >= 0, size <= 32 * 1_048_576 else { throw LocalTransferFailure(size < 0 ? .changed : .limitExceeded) }
             var bytes = [UInt8](repeating: 0, count: size)
@@ -866,7 +975,8 @@ private enum LocalTransferFS {
         for action in actions.reversed() {
             try control.checkpoint()
             try action.destinationParent.validate()
-            try action.sourceParent.validate()
+            // Undoing a copy does not touch where it came from, which may be gone (a disk taken out).
+            if action.sourceBackup != nil || action.directMove { try action.sourceParent.validate() }
             try check(action.destination, action.output)
             if let backup = action.destinationBackup { try requireSnapshot(backup, action.originalDestination, control: control) }
             if let backup = action.sourceBackup {
@@ -915,8 +1025,13 @@ private enum LocalTransferFS {
     static func rebased(_ records: [LocalTransferRecord]) -> [LocalTransferRecord] {
         let control = LocalTransferControl()
         func rebase(_ expected: LocalTransferSnapshot, _ url: URL) -> LocalTransferSnapshot {
-            guard let current = try? snapshot(url, control: control), current.equivalentForRebase(expected) else { return expected }
-            return current
+            // The first reading of a file back from the Trash makes the system stamp it, which looks
+            // like a change under way: read again.
+            for _ in 0..<3 {
+                if let current = try? snapshot(url, control: control) { return current.equivalentForRebase(expected) ? current : expected }
+                guard exists(url) else { break }
+            }
+            return expected
         }
         return records.map { record in
             var record = record
@@ -932,6 +1047,7 @@ private enum LocalTransferFS {
         }
     }
     static func discard(_ record: LocalTransferRecord, retaining retained: Set<String>) {
+        record.archives.forEach { $0.discard() }
         for action in record.actions {
             // Only remove known journal entries; keep any unexpectedly modified recovery material.
             let control = LocalTransferControl()

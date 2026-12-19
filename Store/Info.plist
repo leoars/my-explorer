@@ -55,17 +55,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.12</string>
+	<string>1.0.13</string>
 	<key>CFBundleVersion</key>
-	<string>78</string>
+	<string>80</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>My Explorer looks for file servers on your local network (SMB, NFS, WebDAV, FTP) when you open the Network group in the sidebar.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>
@@ -74,12 +72,12 @@
 		<string>_webdavs._tcp</string>
 		<string>_ftp._tcp</string>
 	</array>
-	<key>NSCameraUsageDescription</key>
-	<string>My Explorer uses Image Capture to show photos on your connected device and import the photos you select.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>My Explorer contributors. Apache-2.0.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>My Explorer looks for file servers on your local network (SMB, NFS, WebDAV, FTP) when you open the Network group in the sidebar.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
