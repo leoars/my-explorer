@@ -245,6 +245,18 @@
 "preview.markdown.image" = "Image: %@";
 "preview.markdown.image.untitled" = "Image";
 "preview.markdown.footnote.back" = "Back to the reference";
+"preview.text.mode" = "View mode";
+"preview.json.invalid" = "Invalid JSON at line %@. Showing the original text.";
+"preview.html.open_link" = "Open this link?";
+"preview.json.collapse_all" = "Collapse All";
+"preview.json.expand_all" = "Expand All";
+"preview.table.rows_limited" = "Showing the first %1$@ of %2$@ rows.";
+"preview.table.columns_limited" = "Showing the first %@ columns.";
+"preview.archive.limited" = "Showing the first %@ items.";
+"preview.archive.incomplete" = "Reading stopped before the end: there may be more items.";
+"preview.archive.encrypted" = "Contains password-protected items.";
+"preview.plist.binary" = "Binary property list, shown as XML.";
+"preview.notebook.image" = "[image]";
 
 "font.increase" = "Increase all font sizes";
 "font.decrease" = "Decrease all font sizes";

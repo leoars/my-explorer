@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-all}"
-if [[ "$mode" != all && "$mode" != git && "$mode" != shutdown && "$mode" != session && "$mode" != ocr && "$mode" != stability && "$mode" != buttons && "$mode" != eject && "$mode" != volumes && "$mode" != vault && "$mode" != dialogs && "$mode" != trash-undo && "$mode" != rename && "$mode" != deletion && "$mode" != search && "$mode" != address && "$mode" != zip && "$mode" != clipboard && "$mode" != s3-drag && "$mode" != shortcuts && "$mode" != markdown && "$mode" != windows && "$mode" != macros && "$mode" != external-open && "$mode" != quick-look && "$mode" != file-commands && "$mode" != spring-loading && "$mode" != tags && "$mode" != grouping && "$mode" != network && "$mode" != webdav && "$mode" != sftp ]]; then
-  echo "Usage: $0 [all|search|address|zip|git|shutdown|session|ocr|stability|buttons|eject|volumes|vault|clipboard|dialogs|deletion|rename|trash-undo|s3-drag|shortcuts|markdown|windows|macros|external-open|quick-look|file-commands|spring-loading|tags|grouping|network|webdav|sftp]" >&2
+if [[ "$mode" != all && "$mode" != git && "$mode" != shutdown && "$mode" != session && "$mode" != ocr && "$mode" != stability && "$mode" != buttons && "$mode" != eject && "$mode" != volumes && "$mode" != vault && "$mode" != dialogs && "$mode" != trash-undo && "$mode" != rename && "$mode" != deletion && "$mode" != search && "$mode" != address && "$mode" != zip && "$mode" != preview && "$mode" != clipboard && "$mode" != s3-drag && "$mode" != shortcuts && "$mode" != markdown && "$mode" != windows && "$mode" != macros && "$mode" != external-open && "$mode" != quick-look && "$mode" != file-commands && "$mode" != spring-loading && "$mode" != tags && "$mode" != grouping && "$mode" != network && "$mode" != webdav && "$mode" != sftp ]]; then
+  echo "Usage: $0 [all|search|address|zip|preview|git|shutdown|session|ocr|stability|buttons|eject|volumes|vault|clipboard|dialogs|deletion|rename|trash-undo|s3-drag|shortcuts|markdown|windows|macros|external-open|quick-look|file-commands|spring-loading|tags|grouping|network|webdav|sftp]" >&2
   exit 2
 fi
 if [[ "$mode" == all ]]; then
@@ -95,6 +95,10 @@ if [[ "$mode" == markdown || "$mode" == all ]]; then
   run_smoke --smoke-test --markdown-smoke --directory "$fixture_root" --light --preview "$PWD/.build/previews/light.png"
   run_smoke --smoke-test --markdown-smoke --directory "$fixture_root" --dark --preview "$PWD/.build/previews/dark.png"
   if [[ "$mode" == markdown ]]; then exit 0; fi
+fi
+if [[ "$mode" == preview || "$mode" == all ]]; then
+  run_smoke --smoke-test --text-preview-smoke --directory "$fixture_root" --light --preview "$PWD/.build/previews/light.png"
+  if [[ "$mode" == preview ]]; then exit 0; fi
 fi
 if [[ "$mode" == windows || "$mode" == all ]]; then
   run_smoke --smoke-test --multi-window-smoke --directory "$fixture_root"

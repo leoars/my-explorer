@@ -575,6 +575,8 @@ final class Thumbnails {
     nonisolated private static func decode(_ url: URL, alias: Bool, kind: MediaKind, edge: Int) async -> PreviewThumbnail? {
         // A file that is only in iCloud is not opened: reading it would download it.
         guard case .available(let resolved) = MediaFileAccess.availability(of: url, isAlias: alias) else { return nil }
+        // TypeScript source has the extension of a video; there is no frame to take from it.
+        if kind == .video, TextPreviewFile.mayBeTransportStream(resolved), !TextPreviewFile.isTransportStream(resolved) { return nil }
         switch kind {
         case .image:
             guard let source = CGImageSourceCreateWithURL(resolved as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }

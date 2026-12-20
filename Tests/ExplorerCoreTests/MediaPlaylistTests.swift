@@ -50,6 +50,19 @@ final class MediaPlaylistTests: XCTestCase {
         XCTAssertEqual(playlist.count, 3)
     }
 
+    func testTransportStreamNamesJoinOnlyWhenOneOfThemWasOpened() throws {
+        // ".ts" is TypeScript in most folders: opening a film does not line the sources up after it.
+        // ".m2ts" is only ever video, and always goes along.
+        let film = entry("film.mp4"), source = entry("index.ts"), camera = entry("clip.MTS"), disc = entry("00001.m2ts"), photo = entry("photo.jpg")
+        let entries = [film, source, camera, disc, photo]
+        XCTAssertEqual(try XCTUnwrap(MediaPlaylist(entries: entries, selectedURL: film.url)).entries.map(\.name), ["film.mp4", "00001.m2ts", "photo.jpg"])
+        XCTAssertEqual(try XCTUnwrap(MediaPlaylist(entries: entries, selectedURL: disc.url)).entries.map(\.name), ["film.mp4", "00001.m2ts", "photo.jpg"])
+        // The one that was opened was found to be video, so its like go along.
+        let streams = try XCTUnwrap(MediaPlaylist(entries: entries, selectedURL: camera.url))
+        XCTAssertEqual(streams.entries.map(\.name), ["film.mp4", "index.ts", "clip.MTS", "00001.m2ts", "photo.jpg"])
+        XCTAssertEqual(streams.current.name, "clip.MTS")
+    }
+
     func testSelectedItemMustBelongToFilteredLocalMediaList() throws {
         let image = entry("one.jpg"), text = entry("two.txt"), folder = entry("folder.jpg", directory: true)
         XCTAssertNil(MediaPlaylist(entries: [], selectedURL: image.url))

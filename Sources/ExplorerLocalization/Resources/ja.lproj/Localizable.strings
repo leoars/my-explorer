@@ -245,6 +245,18 @@
 "preview.markdown.image" = "画像: %@";
 "preview.markdown.image.untitled" = "画像";
 "preview.markdown.footnote.back" = "参照元に戻る";
+"preview.text.mode" = "表示モード";
+"preview.json.invalid" = "%@ 行目に無効な JSON があります。元のテキストを表示しています。";
+"preview.html.open_link" = "このリンクを開きますか？";
+"preview.json.collapse_all" = "すべて折りたたむ";
+"preview.json.expand_all" = "すべて展開";
+"preview.table.rows_limited" = "%2$@ 行のうち最初の %1$@ 行を表示しています。";
+"preview.table.columns_limited" = "最初の %@ 列を表示しています。";
+"preview.archive.limited" = "最初の %@ 項目を表示しています。";
+"preview.archive.incomplete" = "読み込みが途中で停止しました。ほかにも項目がある可能性があります。";
+"preview.archive.encrypted" = "パスワードで保護された項目が含まれています。";
+"preview.plist.binary" = "バイナリのプロパティリストを XML として表示しています。";
+"preview.notebook.image" = "[画像]";
 
 "font.increase" = "すべての文字を大きくする";
 "font.decrease" = "すべての文字を小さくする";

@@ -40,9 +40,12 @@ public enum CodeHighlighter {
         return languages.first { $0.aliases.contains(name) }?.language
     }
 
-    public static func tokens(_ code: String, language: Language) -> [CodeToken] {
+    /// A whole file in the preview pane may be longer than a block of a document.
+    public static let maximumFileLength = 1024 * 1024
+
+    public static func tokens(_ code: String, language: Language, limit: Int = maximumLength) -> [CodeToken] {
         let units = Array(code.utf16)
-        guard units.count <= maximumLength else { return [] }
+        guard units.count <= limit else { return [] }
         switch language.style {
         case .markup: return markupTokens(units)
         case .code, .css: return codeTokens(units, language)

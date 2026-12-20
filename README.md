@@ -81,6 +81,9 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 - The preview pane shows images, video and audio with playback controls, PDFs with page navigation, and other types through Quick Look.
 - AVI videos (H.264, HEVC or Motion JPEG, with PCM, AAC or MP3 sound) play in the preview pane and in the viewer, without slow conversion.
 - Markdown files are shown formatted in the preview pane (headings, lists and task lists, tables, code with syntax highlighting, footnotes, images from the same folder), with a switch to the source text. Remote images are not downloaded, and links open only when clicked.
+- Code and settings files are shown in color in the preview pane. JSON is laid out with indentation, with levels that collapse and a switch to the text as written; an HTML file is shown as a page with its scripts off and no request to the network, and a link to the web opens only after you confirm its address.
+- CSV and TSV files are shown as a table, with the header in place while the rows scroll and a switch to the text.
+- ZIP, TAR, 7z, RAR and other archives show the list of what they hold, with sizes and dates, without extracting anything. Patches, subtitles, property lists and Jupyter notebooks are shown as readable text; nothing in a notebook is run.
 - The viewer opens images, videos and audio in a window of its own, moves through the folder's files with the arrow keys and zooms from 1% to 800%.
 - Animated images (WebP, GIF, APNG) play.
 - Automatic video playback can be turned off in Options.

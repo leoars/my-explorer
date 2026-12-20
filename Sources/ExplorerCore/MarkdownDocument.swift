@@ -25,29 +25,41 @@ public enum MarkdownFile {
     /// size is checked before reading and the read itself stops one byte past the limit, so a file
     /// that grows in the meantime is still refused.
     public static func load(_ url: URL, limit: Int = byteLimit) -> Loaded {
+        switch loadData(url, limit: limit) {
+        case .failure(let failure): return failure
+        case .success(var data):
+            if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
+            guard let text = String(data: data, encoding: .utf8) else { return .notUTF8 }
+            return .text(text)
+        }
+    }
+
+    public enum LoadedData: Sendable { case success(Data), failure(Loaded) }
+
+    /// The bytes of a regular file of at most `limit` bytes, under the same checks as `load`.
+    public static func loadData(_ url: URL, limit: Int = byteLimit) -> LoadedData {
+        func failed(_ reason: Loaded) -> LoadedData { .failure(reason) }
         let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return .unreadable }
+        guard descriptor >= 0 else { return failed(.unreadable) }
         defer { close(descriptor) }
         var info = stat()
-        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return .unreadable }
-        guard info.st_size <= limit else { return .tooLarge }
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return failed(.unreadable) }
+        guard info.st_size <= limit else { return failed(.tooLarge) }
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while data.count <= limit {
-            if Task.isCancelled { return .unreadable }
+            if Task.isCancelled { return failed(.unreadable) }
             let wanted = min(buffer.count, limit + 1 - data.count)
             let count = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, wanted) }
             if count < 0 {
                 if errno == EINTR { continue }
-                return .unreadable
+                return failed(.unreadable)
             }
             if count == 0 { break }
             data.append(contentsOf: buffer[0..<count])
         }
-        guard data.count <= limit else { return .tooLarge }
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
-        guard let text = String(data: data, encoding: .utf8) else { return .notUTF8 }
-        return .text(text)
+        guard data.count <= limit else { return failed(.tooLarge) }
+        return .success(data)
     }
 }
 

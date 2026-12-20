@@ -30,8 +30,13 @@ public struct MediaPlaylist: Sendable {
     public init?(entries: [FileEntry], selectedURL: URL) {
         guard isLocalMediaURL(selectedURL) else { return nil }
         var identities: Set<String> = []
+        // ".ts" and ".mts" are video to the system and TypeScript to most folders. Such files go
+        // along only when the one that was opened is one of them, and so was found to be video.
+        // (".m2ts" is only ever video.)
+        func ambiguous(_ url: URL) -> Bool { ["ts", "mts"].contains(url.pathExtension.lowercased()) }
+        let streams = ambiguous(selectedURL)
         let media = entries.filter { entry in
-            MediaKind.detect(entry) != nil && identities.insert(entry.id).inserted
+            MediaKind.detect(entry) != nil && (streams || !ambiguous(entry.url)) && identities.insert(entry.id).inserted
         }
         guard let index = media.firstIndex(where: { $0.id == selectedURL.explorerIdentity }) else { return nil }
         self.entries = media

@@ -47,6 +47,42 @@ enum MarkdownRenderer {
         ])
     }
 
+    /// A whole file of code, JSON or markup as the pane shows it: as written, in a fixed-width
+    /// font, colored by the highlighter. A language it does not know, or a text longer than it
+    /// takes, stays plain.
+    static func code(_ text: String, language: String?, style: MarkdownRenderStyle) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byCharWrapping
+        let body = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: style.baseSize * 0.95, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph
+        ])
+        if language == "diff" {
+            body.beginEditing()
+            for line in DiffLines.kinds(in: text) where line.range.upperBound <= body.length {
+                let color: NSColor
+                switch line.kind {
+                case .added: color = dynamic(light: NSColor(srgbRed: 0.10, green: 0.50, blue: 0.16, alpha: 1), dark: NSColor(srgbRed: 0.45, green: 0.85, blue: 0.50, alpha: 1))
+                case .removed: color = dynamic(light: NSColor(srgbRed: 0.75, green: 0.13, blue: 0.13, alpha: 1), dark: NSColor(srgbRed: 1.0, green: 0.50, blue: 0.48, alpha: 1))
+                case .hunk: color = self.color(for: .keyword)
+                case .header: color = self.color(for: .comment)
+                }
+                body.addAttribute(.foregroundColor, value: color, range: NSRange(location: line.range.lowerBound, length: line.range.count))
+            }
+            body.endEditing()
+            return body
+        }
+        guard let language, let highlighter = CodeHighlighter.language(named: language) else { return body }
+        body.beginEditing()
+        for token in CodeHighlighter.tokens(text, language: highlighter, limit: CodeHighlighter.maximumFileLength) where token.range.upperBound <= body.length {
+            if Task.isCancelled { break }
+            body.addAttribute(.foregroundColor, value: color(for: token.kind), range: NSRange(location: token.range.lowerBound, length: token.range.count))
+        }
+        body.endEditing()
+        return body
+    }
+
     // MARK: - Colors
 
     static func dynamic(light: NSColor, dark: NSColor) -> NSColor {

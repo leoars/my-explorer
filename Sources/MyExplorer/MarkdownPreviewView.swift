@@ -5,7 +5,7 @@ import ExplorerCore
 
 /// Copies and drags only plain text: what is selected in a preview is the document's words,
 /// not its layout.
-final class MarkdownTextView: NSTextView {
+class MarkdownTextView: NSTextView {
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
 }
 
@@ -45,10 +45,12 @@ final class MarkdownPreviewView: NSView, NSTextViewDelegate {
     nonisolated static let imageFileLimit: Int64 = 25 * 1024 * 1024
     nonisolated static let decodedImageBudget = 96 * 1024 * 1024
 
-    init(formatted: NSAttributedString, source: String, style: MarkdownRenderStyle, mode: Mode, width: CGFloat) {
+    /// `folds` are the levels of a laid-out JSON file, whose brackets `formatted` has marked.
+    init(formatted: NSAttributedString, source: String, style: MarkdownRenderStyle, mode: Mode, width: CGFloat, folds: [JSONFoldRegion] = []) {
         sourceText = source
         self.style = style
-        formattedView = Self.makeTextView()
+        formattedView = Self.makeTextView(folding: !folds.isEmpty)
+        (formattedView as? JSONFoldingTextView)?.regions = folds
         super.init(frame: NSRect(x: 0, y: 0, width: max(width, 120), height: 400))
         scrollView.frame = bounds
         formattedView.delegate = self
@@ -72,9 +74,9 @@ final class MarkdownPreviewView: NSView, NSTextViewDelegate {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private static func makeTextView() -> MarkdownTextView {
+    private static func makeTextView(folding: Bool = false) -> MarkdownTextView {
         // TextKit 1 lays out tables and blocks (NSTextTable, NSTextBlock).
-        let view = MarkdownTextView(usingTextLayoutManager: false)
+        let view = folding ? JSONFoldingTextView(usingTextLayoutManager: false) : MarkdownTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.isRichText = true
@@ -95,6 +97,8 @@ final class MarkdownPreviewView: NSView, NSTextViewDelegate {
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.containerSize = NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
+        // The triangles that collapse a level are drawn in the margin before the text.
+        if folding { view.textContainer?.lineFragmentPadding = JSONFoldingTextView.gutter }
         view.layoutManager?.allowsNonContiguousLayout = true
         view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         return view
@@ -102,6 +106,8 @@ final class MarkdownPreviewView: NSView, NSTextViewDelegate {
 
     var displayedText: String { (mode == .formatted ? formattedView : sourceView ?? formattedView).string }
     var formattedStorage: NSTextStorage? { formattedView.textStorage }
+    /// The formatted view of a JSON file that has levels to collapse.
+    var foldingView: JSONFoldingTextView? { formattedView as? JSONFoldingTextView }
 
     func setMode(_ mode: Mode) {
         self.mode = mode
@@ -217,6 +223,7 @@ final class MarkdownPreviewView: NSView, NSTextViewDelegate {
             let action = item.action.map(NSStringFromSelector) ?? ""
             if action.localizedCaseInsensitiveContains("link"), !action.localizedCaseInsensitiveContains("copy") { menu.removeItem(item) }
         }
+        (view as? JSONFoldingTextView)?.addFoldItems(to: menu)
         return menu
     }
 

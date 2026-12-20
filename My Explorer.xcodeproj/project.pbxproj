@@ -640,6 +640,24 @@
 			<key>fileRef</key>
 			<string>E8924EE47031ACE10E7D7DB9</string>
 		</dict>
+		<key>765379A84924422E5AB571B0</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/HTMLPreviewView.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>FDC6CF7696892A1DE928D37A</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>765379A84924422E5AB571B0</string>
+		</dict>
 		<key>487D77F5FCF8A86B3289A266</key>
 		<dict>
 			<key>isa</key>
@@ -711,6 +729,24 @@
 			<string>PBXBuildFile</string>
 			<key>fileRef</key>
 			<string>DDD43B444ECFF04410A14C76</string>
+		</dict>
+		<key>DEFACEFC464559E8F5512932</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/JSONFoldingTextView.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>7903F447F6B53B2B08CB22E3</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>DEFACEFC464559E8F5512932</string>
 		</dict>
 		<key>7E61EE965420DAE50EEB6952</key>
 		<dict>
@@ -1180,6 +1216,24 @@
 			<key>fileRef</key>
 			<string>3E28BFADB239A28A56809847</string>
 		</dict>
+		<key>07E5A9337BDB7295EB15AAA0</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/SmokeLoopbackListener.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>99A7B9578BA01633B11F9287</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>07E5A9337BDB7295EB15AAA0</string>
+		</dict>
 		<key>65E06966CF71FBA18E34DB4F</key>
 		<dict>
 			<key>isa</key>
@@ -1215,6 +1269,24 @@
 			<string>PBXBuildFile</string>
 			<key>fileRef</key>
 			<string>657C3A1C5F8D4CB830D38965</string>
+		</dict>
+		<key>909AC396DE22F655E0A077D6</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/TablePreviewView.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>5311CDE952D31F4A814C6903</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>909AC396DE22F655E0A077D6</string>
 		</dict>
 		<key>590643D86C79F59755DB64E6</key>
 		<dict>
@@ -1466,10 +1538,12 @@
 				<string>8332315AF90345C7CCB5356D</string>
 				<string>C41B2B3E0EBFF3E9D5561CBD</string>
 				<string>CA7A783FA80D90CE5C1146FC</string>
+				<string>FDC6CF7696892A1DE928D37A</string>
 				<string>A38235251B11BEB8861C3EE6</string>
 				<string>134F9C0D7545729651130205</string>
 				<string>35CAD56D939D491588B36FE5</string>
 				<string>6246B40214049DA8A61529F6</string>
+				<string>7903F447F6B53B2B08CB22E3</string>
 				<string>DADBCD3E984CC2312180FBF4</string>
 				<string>84AD2D84E847BA875992B5A2</string>
 				<string>5DB2FBA530C92F4BDE66883C</string>
@@ -1496,8 +1570,10 @@
 				<string>CCAF3C3B9156599BFF4ABCE1</string>
 				<string>C32CFCEC589ACDE972ACBA8D</string>
 				<string>7266467F15DDF96A097697D1</string>
+				<string>99A7B9578BA01633B11F9287</string>
 				<string>74400DA602C9EB62D928E457</string>
 				<string>D521A24398EE1057995EA051</string>
+				<string>5311CDE952D31F4A814C6903</string>
 				<string>7EC4BE6B3A6BE3B8298B3E20</string>
 				<string>3622C089F0C6F31A4968E862</string>
 				<string>6142663E900241A594AB05F6</string>
@@ -1633,10 +1709,12 @@ fi
 				<string>6F5F94A5C727E3A8C5C7160B</string>
 				<string>C68F7327ACB59466B707F687</string>
 				<string>E8924EE47031ACE10E7D7DB9</string>
+				<string>765379A84924422E5AB571B0</string>
 				<string>487D77F5FCF8A86B3289A266</string>
 				<string>36085E32E73ACDF924DEC30E</string>
 				<string>1E27E5B995168B27C4AAA75A</string>
 				<string>DDD43B444ECFF04410A14C76</string>
+				<string>DEFACEFC464559E8F5512932</string>
 				<string>7E61EE965420DAE50EEB6952</string>
 				<string>A875D23775370DF3A522D08E</string>
 				<string>1EFC54E89C8D8B9E06133945</string>
@@ -1663,8 +1741,10 @@ fi
 				<string>D7D9F6B13ABBE02059DE2536</string>
 				<string>0B8C7408533997FD5C98EF9A</string>
 				<string>3E28BFADB239A28A56809847</string>
+				<string>07E5A9337BDB7295EB15AAA0</string>
 				<string>65E06966CF71FBA18E34DB4F</string>
 				<string>657C3A1C5F8D4CB830D38965</string>
+				<string>909AC396DE22F655E0A077D6</string>
 				<string>590643D86C79F59755DB64E6</string>
 				<string>8723A8CDBEDF351A2A771C1E</string>
 				<string>2D13040D96CF2CCCD8E162BD</string>
@@ -2023,9 +2103,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.13</string>
+				<string>1.0.14</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>80</string>
+				<string>81</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>
@@ -2061,9 +2141,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.13</string>
+				<string>1.0.14</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>80</string>
+				<string>81</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>

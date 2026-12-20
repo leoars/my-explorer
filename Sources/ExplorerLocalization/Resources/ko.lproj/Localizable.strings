@@ -245,6 +245,18 @@
 "preview.markdown.image" = "이미지: %@";
 "preview.markdown.image.untitled" = "이미지";
 "preview.markdown.footnote.back" = "참조 위치로 돌아가기";
+"preview.text.mode" = "보기 모드";
+"preview.json.invalid" = "%@번째 줄의 JSON이 올바르지 않습니다. 원본 텍스트를 표시합니다.";
+"preview.html.open_link" = "이 링크를 여시겠습니까?";
+"preview.json.collapse_all" = "모두 접기";
+"preview.json.expand_all" = "모두 펼치기";
+"preview.table.rows_limited" = "%2$@개 행 중 처음 %1$@개를 표시합니다.";
+"preview.table.columns_limited" = "처음 %@개 열을 표시합니다.";
+"preview.archive.limited" = "처음 %@개 항목을 표시합니다.";
+"preview.archive.incomplete" = "읽기가 끝나기 전에 중단되었습니다. 항목이 더 있을 수 있습니다.";
+"preview.archive.encrypted" = "암호로 보호된 항목이 들어 있습니다.";
+"preview.plist.binary" = "바이너리 속성 목록을 XML로 표시합니다.";
+"preview.notebook.image" = "[이미지]";
 
 "font.increase" = "모든 글꼴 크기 늘리기";
 "font.decrease" = "모든 글꼴 크기 줄이기";

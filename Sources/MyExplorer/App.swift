@@ -1379,6 +1379,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NSApp.terminate(nil)
                     return
                 }
+                if arguments.contains("--text-preview-smoke") {
+                    try await testTextPreviews(root: root, browser: controller)
+                    print("SMOKE PASS: preview of code in color, JSON laid out again with its source and its levels collapsed and opened, invalid JSON said with its line, JSON Lines, TypeScript told from a video with the same extension, SVG, an HTML page with scripts off and no request to the network (also after it is put away), with its source, Quick Look for oversize and non-UTF-8, CSV and TSV as tables with their source, ZIP and tar.gz listed, a patch in color, subtitles, a binary property list as XML, a notebook as a document")
+                    NSApp.terminate(nil)
+                    return
+                }
                 if let index = arguments.firstIndex(of: "--external-launch-prepare"), arguments.indices.contains(index + 1) {
                     // applicationWillTerminate saves two tabs (Documents, Downloads) for the next run,
                     // or none with restoration off, and keeps the suite.
@@ -5883,7 +5889,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         browser.window?.makeFirstResponder(browser.table)
         commands.rename(FileEntry(url: inside(made + "/"), name: made, isDirectory: true), to: "Nova")
         try await settled("rename", ["um.txt", "Pasta ação", "tres.txt", "Nova"])
-        try await waitForCondition("new folder in the tree") { node.children?.map(\.title).sorted() == ["Nova", "Pasta ação"] }
+        // The ZIP was moved away and back above: if the tree read the folder meanwhile, its row is
+        // another one now, and closed. The row that is in the tree is the one looked at.
+        try await waitForCondition("new folder in the tree") {
+            guard let shown = browser.tree.outline.item(atRow: browser.tree.outline.selectedRow) as? FolderNode, shown.title == "Pacote.zip" else { return false }
+            if !browser.tree.outline.isItemExpanded(shown) { browser.tree.outline.expandItem(shown) }
+            return shown.children?.map(\.title).sorted() == ["Nova", "Pasta ação"]
+        }
         // Cut and paste within.
         try select("tres.txt")
         browser.cutFiles(nil)
@@ -6169,6 +6181,445 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         browser.navigate(.visit(root))
         try await waitForListing(browser)
+    }
+
+    /// Code, JSON and HTML are read by the preview pane itself; the rest keeps its own way.
+    private func testTextPreviews(root: URL, browser: ExplorerWindowController) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("TextPreview", isDirectory: true)
+        try? fm.removeItem(at: folder)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let server = try SmokeLoopbackListener()
+        defer { server.stop() }
+        try await waitForCondition("loopback listener") { server.port != nil }
+        guard let port = server.port else { throw SmokeFailure.failed("No loopback port") }
+        let remote = "http://127.0.0.1:\(port)"
+
+        let minified = #"{"name":"Ana","tags":["a","b"],"ok":true,"price":1.50,"nested":{"empty":{}}}"#
+        var large = "["
+        var item = 0
+        while large.utf8.count < 560 * 1024 {
+            item += 1
+            large += (item == 1 ? "" : ",") + #"{"id":\#(item),"name":"Item \#(item)","active":true,"ratio":0.25,"tags":["x","y"],"parent":null}"#
+        }
+        large += "]"
+        var packets = Data(repeating: 0xFF, count: 188 * 8)
+        for offset in stride(from: 0, to: packets.count, by: 188) { packets[offset] = 0x47 }
+        let page = """
+        <!DOCTYPE html>
+        <html><head><title>Static title</title>
+        <link rel="stylesheet" href="\(remote)/style.css"><link rel="stylesheet" href="Local.css">
+        <meta http-equiv="refresh" content="1;url=\(remote)/refresh">
+        <script src="\(remote)/script.js"></script></head>
+        <body><h1>Hello</h1><img src="\(remote)/image.png"><iframe src="\(remote)/frame"></iframe>
+        <div style="background:url(\(remote)/background.png);height:10px"></div>
+        <script>document.title = 'Script ran'; new Image().src = '\(remote)/beacon'; fetch('\(remote)/fetch')</script>
+        <a href="\(remote)/link">a link</a></body></html>
+        """
+        let texts: [(String, String)] = [
+            ("Data.json", minified),
+            ("Broken.json", "{\n  \"a\": 1,\n  \"b\": oops\n}\n"),
+            ("Events.jsonl", "{\"id\":1}\n{\"id\":2}\n"),
+            ("Config.yaml", "# settings\nname: demo\nenabled: true\n"),
+            ("Main.go", "package main\n\n// entry point\nfunc main() { return }\n"),
+            ("Dockerfile", "FROM scratch\n# a note\nCOPY . /app\n"),
+            ("Source.ts", "export const answer: number = 42 // TypeScript\n"),
+            ("tsconfig.json", "// Written by an editor\n{\n  \"compilerOptions\": { \"strict\": true, }, /* note */\n}\n"),
+            ("Icon.svg", #"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red"/></svg>"#),
+            ("Large.json", large),
+            ("Local.css", "h1 { color: green }\n"),
+            ("Page.html", page)
+        ]
+        for (name, text) in texts { try text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        try packets.write(to: folder.appendingPathComponent("Video.ts"))
+        try Data([0x7B, 0x22, 0x61, 0x22, 0x3A, 0x22, 0xE1, 0x22, 0x7D]).write(to: folder.appendingPathComponent("Latin.json"))
+        try Data(repeating: 0x20, count: MarkdownFile.byteLimit + 10).write(to: folder.appendingPathComponent("Big.json"))
+        // Tables, archives and the other texts the pane reads.
+        let csv = "name;city;note\n\"Silva; Ana\";São Paulo;\"two\nlines\"\nBob;Rio\n"
+        let longCSV = "id,value\n" + (1...(DelimitedText.rowLimit + 250)).map { "\($0),v\($0)" }.joined(separator: "\n") + "\n"
+        let patch = "--- a/x.txt\n+++ b/x.txt\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
+        let subtitles = "1\n00:00:01,000 --> 00:00:02,000\nOlá, mundo\n"
+        let notebook = ##"{"nbformat":4,"metadata":{"language_info":{"name":"python"}},"cells":[{"cell_type":"markdown","source":["# Notebook title"]},{"cell_type":"code","source":"print(6 * 7)","outputs":[{"output_type":"stream","text":["42\n"]},{"output_type":"display_data","data":{"image/png":"AAAA"}}]}]}"##
+        let more: [(String, String)] = [("Table.csv", csv), ("Tabs.tsv", "a,b\tc\n1\t2\n"), ("Long.csv", longCSV), ("Change.patch", patch),
+                                        ("Movie.srt", subtitles), ("Notebook.ipynb", notebook), ("Fake.zip", "not an archive at all\n")]
+        for (name, text) in more { try text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        try PropertyListSerialization.data(fromPropertyList: ["Name": "Ana", "Count": 3], format: .binary, options: 0).write(to: folder.appendingPathComponent("Info.plist"))
+        let packed = root.appendingPathComponent("TextPreviewPacked", isDirectory: true)
+        try? fm.removeItem(at: packed)
+        try fm.createDirectory(at: packed.appendingPathComponent("Docs/Sub"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: packed) }
+        try Data(repeating: 0x41, count: 1_000).write(to: packed.appendingPathComponent("Docs/a.txt"))
+        try Data(repeating: 0x42, count: 25).write(to: packed.appendingPathComponent("Docs/Sub/b.txt"))
+        _ = try await ArchiveService().compress(urls: [packed.appendingPathComponent("Docs")], to: folder.appendingPathComponent("Packed.zip"))
+        let tar = Process()
+        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tar.arguments = ["-czf", folder.appendingPathComponent("Packed.tar.gz").path, "-C", packed.path, "Docs"]
+        try tar.run()
+        tar.waitUntilExit()
+        guard tar.terminationStatus == 0 else { throw SmokeFailure.failed("tar fixture") }
+        let fixtureCount = texts.count + 3 + more.count + 3
+
+        let pane = browser.previewPaneController
+        func show(_ name: String) async throws {
+            guard let index = (0..<browser.table.numberOfRows).first(where: { browser.tableView(browser.table, typeSelectStringFor: nil, row: $0) == name }) else {
+                throw SmokeFailure.failed("Missing preview fixture \(name)")
+            }
+            browser.table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            try await waitForCondition("\(name) selected for preview") { pane.previewedURL?.lastPathComponent == name }
+        }
+        func colored() -> Bool {
+            guard let storage = pane.markdownStorage else { return false }
+            var found = false
+            storage.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: storage.length)) { value, _, stop in
+                if let color = value as? NSColor, color != .labelColor { found = true; stop.pointee = true }
+            }
+            return found
+        }
+        browser.navigate(.visit(folder))
+        try await waitForListing(browser)
+        try await waitForCondition("preview fixture listing") {
+            browser.session.history.current.url.standardizedFileURL.path == folder.standardizedFileURL.path && browser.table.numberOfRows == fixtureCount
+        }
+        if !browser.previewPaneVisible { browser.previewButton.performClick(nil) }
+
+        // JSON: laid out again, in color, with the text of the file one switch away.
+        try await show("Data.json")
+        try await waitForCondition("formatted JSON") { pane.shownTextKind == .json(lines: false) && pane.markdownText != nil }
+        pane.selectMarkdownMode(.formatted)
+        guard let formatted = pane.markdownText, pane.showsModeSwitch, pane.noticeText.isEmpty, !pane.showsQuickLook else { throw SmokeFailure.failed("JSON not shown by the pane") }
+        for expected in ["{\n  \"name\": \"Ana\",", "\"tags\": [\n    \"a\",\n    \"b\"\n  ]", "\"price\": 1.50", "\"empty\": {}"] {
+            guard formatted.contains(expected) else { throw SmokeFailure.failed("Formatted JSON is missing \(expected): \(formatted)") }
+        }
+        guard colored() else { throw SmokeFailure.failed("JSON not in color") }
+        let arguments = ProcessInfo.processInfo.arguments
+        let capture = arguments.firstIndex(of: "--preview").flatMap { arguments.indices.contains($0 + 1) ? URL(fileURLWithPath: arguments[$0 + 1]).deletingPathExtension().path : nil }
+        func captureWindow(_ suffix: String) throws {
+            guard let capture, let content = browser.window?.contentView else { return }
+            content.layoutSubtreeIfNeeded(); content.displayIfNeeded()
+            guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: capture + suffix))
+        }
+        if capture != nil {
+            browser.previewPaneWidth = 460
+            try await Task.sleep(for: .milliseconds(400))
+            try captureWindow("-json.png")
+        }
+
+        // Levels: a triangle in the margin for each object or array that spans lines. A click on
+        // it collapses the level; a click on it again, or on the "…" left in its place, opens it.
+        guard let folding = pane.jsonFolding, let window = browser.window else { throw SmokeFailure.failed("The JSON has no levels to collapse") }
+        func click(_ point: NSPoint, in view: NSView) throws {
+            let location = view.convert(point, to: nil)
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+                    throw SmokeFailure.failed("No mouse event")
+                }
+                return event
+            }
+            // Should the click miss its mark and start a selection, the release ends it.
+            NSApp.postEvent(try event(.leftMouseUp), atStart: false)
+            window.sendEvent(try event(.leftMouseDown))
+        }
+        func clickMarker(_ location: Int) throws {
+            guard let rect = folding.markerRect(forFoldAt: location) else { throw SmokeFailure.failed("No triangle for the level at \(location)") }
+            folding.scrollToVisible(rect)
+            try click(NSPoint(x: rect.midX, y: rect.midY), in: folding)
+        }
+        folding.layoutSubtreeIfNeeded()
+        let tagsOpen = NSMaxRange((formatted as NSString).range(of: "\"tags\": [")) - 1
+        let nestedOpen = NSMaxRange((formatted as NSString).range(of: "\"nested\": {")) - 1
+        guard folding.foldLocations == [0, tagsOpen, nestedOpen], folding.collapsedCount == 0 else {
+            throw SmokeFailure.failed("JSON levels: \(folding.foldLocations), expected \([0, tagsOpen, nestedOpen])")
+        }
+        try clickMarker(tagsOpen)
+        guard pane.markdownText?.contains("\"tags\": [\(JSONFoldMarks.placeholder)],\n  \"ok\": true") == true, folding.collapsedCount == 1,
+              folding.isCollapsed(at: tagsOpen), folding.fullText == formatted else {
+            throw SmokeFailure.failed("A click on the triangle did not collapse the level: \(pane.markdownText ?? "")")
+        }
+        // A click in the text is not one on a triangle.
+        if let line = folding.markerRect(forFoldAt: tagsOpen), folding.foldLocation(at: NSPoint(x: line.maxX + 12, y: line.midY)) != nil {
+            throw SmokeFailure.failed("A click in the text collapses a level")
+        }
+        // What is copied is the document, not the mark.
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        folding.setSelectedRange(NSRange(location: 0, length: (folding.string as NSString).length))
+        guard folding.writeSelection(to: board, types: [.string]), board.string(forType: .string) == formatted else {
+            throw SmokeFailure.failed("Copying a collapsed JSON: \(board.string(forType: .string) ?? "nothing")")
+        }
+        folding.setSelectedRange(NSRange(location: 0, length: 0))
+        if capture != nil {
+            try await Task.sleep(for: .milliseconds(300))
+            try captureWindow("-json-collapsed.png")
+        }
+        guard let layout = folding.layoutManager, let container = folding.textContainer else { throw SmokeFailure.failed("No layout for the JSON") }
+        let mark = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: tagsOpen + 1, length: 1), actualCharacterRange: nil), in: container)
+        try click(NSPoint(x: mark.midX + folding.textContainerOrigin.x, y: mark.midY + folding.textContainerOrigin.y), in: folding)
+        guard pane.markdownText == formatted, folding.collapsedCount == 0 else { throw SmokeFailure.failed("A click on the mark did not open the level: \(pane.markdownText ?? "")") }
+        // A level collapsed inside another stays collapsed when the outer one is opened again.
+        try clickMarker(tagsOpen)
+        try clickMarker(0)
+        guard pane.markdownText == "{\(JSONFoldMarks.placeholder)}", folding.foldLocations == [0], folding.fullText == formatted else {
+            throw SmokeFailure.failed("Collapsing the whole JSON: \(pane.markdownText ?? "")")
+        }
+        try clickMarker(0)
+        guard folding.collapsedCount == 1, folding.isCollapsed(at: tagsOpen), folding.fullText == formatted else {
+            throw SmokeFailure.failed("Opening the JSON lost the level collapsed inside it: \(pane.markdownText ?? "")")
+        }
+        folding.collapseAll()
+        let dots = JSONFoldMarks.placeholder
+        guard pane.markdownText == "{\n  \"name\": \"Ana\",\n  \"tags\": [\(dots)],\n  \"ok\": true,\n  \"price\": 1.50,\n  \"nested\": {\(dots)}\n}" else {
+            throw SmokeFailure.failed("Collapse All: \(pane.markdownText ?? "")")
+        }
+        guard let actions = pane.markdownContextMenuActions(), actions.contains("collapseAllLevels:"), actions.contains("expandAllLevels:") else {
+            throw SmokeFailure.failed("The JSON's menu has no Collapse All and Expand All: \(pane.markdownContextMenuActions() ?? [])")
+        }
+        folding.expandAll()
+        guard pane.markdownText == formatted, folding.collapsedCount == 0, folding.foldLocations == [0, tagsOpen, nestedOpen] else {
+            throw SmokeFailure.failed("Expand All: \(pane.markdownText ?? "")")
+        }
+        pane.selectMarkdownMode(.source)
+        guard pane.markdownDisplayMode == .source, pane.markdownText == minified else { throw SmokeFailure.failed("JSON source view") }
+        browser.navigate(.reload)
+        try await waitForListing(browser)
+        try await Task.sleep(for: .milliseconds(300))
+        guard pane.markdownDisplayMode == .source, pane.previewedURL?.lastPathComponent == "Data.json" else { throw SmokeFailure.failed("Refresh lost the JSON source view") }
+        pane.selectMarkdownMode(.formatted)
+
+        // Not JSON: as written, saying where it fails, with nothing to switch to.
+        try await show("Broken.json")
+        try await waitForCondition("invalid JSON") { pane.shownTextKind == .json(lines: false) && pane.markdownText != nil }
+        guard pane.markdownText?.contains("\"b\": oops") == true, !pane.showsModeSwitch,
+              pane.noticeText == L10n.format("preview.json.invalid", 3.formatted(.number.locale(L10n.current.locale))) else {
+            throw SmokeFailure.failed("Invalid JSON: notice '\(pane.noticeText)', switch \(pane.showsModeSwitch)")
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        try captureWindow("-json-invalid.png")
+        // JSON with comments, as editors write their settings: as written, and not called invalid.
+        try await show("tsconfig.json")
+        try await waitForCondition("JSON with comments") { pane.shownTextKind == .json(lines: false) && pane.markdownText?.contains("Written by an editor") == true }
+        guard pane.noticeText.isEmpty, !pane.showsModeSwitch, colored() else {
+            throw SmokeFailure.failed("JSON with comments: notice '\(pane.noticeText)', switch \(pane.showsModeSwitch)")
+        }
+        try await show("Events.jsonl")
+        try await waitForCondition("JSON Lines") { pane.shownTextKind == .json(lines: true) && pane.markdownText != nil }
+        guard pane.markdownText == "{\n  \"id\": 1\n}\n{\n  \"id\": 2\n}", pane.noticeText.isEmpty else { throw SmokeFailure.failed("JSON Lines: \(pane.markdownText ?? "")") }
+        // Each line's value is a level of its own.
+        pane.jsonFolding?.collapseAll()
+        guard pane.markdownText == "{\(JSONFoldMarks.placeholder)}\n{\(JSONFoldMarks.placeholder)}", pane.jsonFolding?.fullText == "{\n  \"id\": 1\n}\n{\n  \"id\": 2\n}" else {
+            throw SmokeFailure.failed("Collapsing JSON Lines: \(pane.markdownText ?? "")")
+        }
+
+        // Code and settings: as written, in color, no switch.
+        for (name, language) in [("Config.yaml", "yaml"), ("Main.go", "go"), ("Dockerfile", "dockerfile"), ("Source.ts", "ts")] {
+            try await show(name)
+            try await waitForCondition("\(name) as code") { pane.shownTextKind == .code(language: language) && pane.markdownText != nil }
+            guard pane.markdownText == texts.first(where: { $0.0 == name })?.1, colored(), !pane.showsModeSwitch, !pane.showsQuickLook, !pane.showsPlayer,
+                  pane.noticeText.isEmpty else { throw SmokeFailure.failed("\(name) not shown as code") }
+        }
+
+        // A video with the extension of TypeScript is not read as text.
+        try await show("Video.ts")
+        try await waitForCondition("transport stream left to the player", timeout: .seconds(25)) {
+            pane.showsQuickLook || pane.showsPlayer || pane.message == L10n.text("preview.unavailable")
+        }
+        guard pane.shownTextKind == nil, pane.markdownText == nil else { throw SmokeFailure.failed("A transport stream was read as text") }
+
+        // An SVG, which the image decoder does not read, goes to Quick Look.
+        try await show("Icon.svg")
+        try await waitForCondition("SVG in Quick Look") { pane.showsQuickLook && pane.message.isEmpty }
+
+        // Too large or not UTF-8: Quick Look, as before.
+        for name in ["Big.json", "Latin.json"] {
+            try await show(name)
+            try await waitForCondition("Quick Look for \(name)") { pane.showsQuickLook && pane.shownTextKind == nil && pane.markdownText == nil }
+        }
+
+        // CSV: a table with the first record as its header, the delimiter found, a quoted field
+        // kept whole, and the text of the file one switch away.
+        pane.selectMarkdownMode(.formatted)
+        try await show("Table.csv")
+        try await waitForCondition("CSV table") { pane.tablePreview != nil }
+        guard let table = pane.tablePreview, table.showsTable, table.headerIsShown, pane.showsModeSwitch, !pane.showsQuickLook, pane.noticeText.isEmpty,
+              table.columnTitles == ["name", "city", "note"], table.rowCount == 2,
+              table.cell(row: 0, column: 0) == "Silva; Ana", table.cell(row: 0, column: 1) == "São Paulo", table.cell(row: 0, column: 2) == "two lines",
+              table.cell(row: 1, column: 1) == "Rio", table.cell(row: 1, column: 2) == "" else {
+            throw SmokeFailure.failed("CSV table: titles \(pane.tablePreview?.columnTitles ?? []), rows \(pane.tablePreview?.rowCount ?? -1), notice '\(pane.noticeText)'")
+        }
+        guard table.copiedText(rows: IndexSet(integer: 1)) == "Bob\tRio" else { throw SmokeFailure.failed("Copying a row of the table") }
+        try await Task.sleep(for: .milliseconds(300))
+        try captureWindow("-csv.png")
+        pane.selectMarkdownMode(.source)
+        guard !table.showsTable, table.sourceText == csv else { throw SmokeFailure.failed("CSV source view") }
+        pane.selectMarkdownMode(.formatted)
+        guard table.showsTable else { throw SmokeFailure.failed("CSV did not return to the table") }
+        try await show("Tabs.tsv")
+        try await waitForCondition("TSV table") { pane.tablePreview?.columnTitles == ["a,b", "c"] }
+        guard pane.tablePreview?.cell(row: 0, column: 1) == "2" else { throw SmokeFailure.failed("TSV cells") }
+        let tableStarted = ContinuousClock.now
+        try await show("Long.csv")
+        try await waitForCondition("long CSV table") { pane.tablePreview?.rowCount == DelimitedText.rowLimit }
+        let number: (Int) -> String = { $0.formatted(.number.locale(L10n.current.locale)) }
+        guard pane.noticeText == L10n.format("preview.table.rows_limited", number(DelimitedText.rowLimit), number(DelimitedText.rowLimit + 250)),
+              pane.tablePreview?.cell(row: DelimitedText.rowLimit - 1, column: 1) == "v\(DelimitedText.rowLimit)" else {
+            throw SmokeFailure.failed("Long CSV: notice '\(pane.noticeText)'")
+        }
+        print("TABLE PREVIEW TIMING: \(DelimitedText.rowLimit + 250) rows shown in \(ContinuousClock.now - tableStarted)")
+
+        // Archives: what they hold, read from the headers, with nothing to switch to.
+        for name in ["Packed.zip", "Packed.tar.gz"] {
+            try await show(name)
+            try await waitForCondition("\(name) listed") { pane.tablePreview?.rowCount == 4 }
+            guard let listing = pane.tablePreview, !pane.showsModeSwitch, !pane.showsQuickLook,
+                  listing.columnTitles == [L10n.text("column.name"), L10n.text("column.size"), L10n.text("column.modified")],
+                  (0..<4).map({ listing.cell(row: $0, column: 0) }) == ["Docs/", "Docs/a.txt", "Docs/Sub/", "Docs/Sub/b.txt"],
+                  listing.cell(row: 1, column: 1) == L10n.current.bytes(1_000), listing.cell(row: 0, column: 1) == "",
+                  listing.cell(row: 1, column: 2)?.isEmpty == false,
+                  pane.noticeText == L10n.current.itemCount(4) + " · " + L10n.current.bytes(1_025) else {
+                throw SmokeFailure.failed("\(name): rows \((0..<4).map { pane.tablePreview?.cell(row: $0, column: 0) ?? "-" }), notice '\(pane.noticeText)'")
+            }
+            if name == "Packed.zip" {
+                try await Task.sleep(for: .milliseconds(300))
+                try captureWindow("-zip.png")
+            }
+        }
+        // Not an archive, whatever its name says: Quick Look, as before.
+        try await show("Fake.zip")
+        try await waitForCondition("Quick Look for a file that is not an archive") { pane.showsQuickLook && pane.tablePreview == nil }
+
+        // A patch in color, subtitles as written, a binary property list as XML.
+        try await show("Change.patch")
+        try await waitForCondition("patch shown") { pane.shownTextKind == .diff && pane.markdownText != nil }
+        guard pane.markdownText == patch, colored(), !pane.showsModeSwitch, let storage = pane.markdownStorage,
+              let added = storage.attribute(.foregroundColor, at: (patch as NSString).range(of: "+new").location, effectiveRange: nil) as? NSColor,
+              let removed = storage.attribute(.foregroundColor, at: (patch as NSString).range(of: "-old").location, effectiveRange: nil) as? NSColor,
+              let context = storage.attribute(.foregroundColor, at: (patch as NSString).range(of: " same").location, effectiveRange: nil) as? NSColor,
+              added != removed, context == .labelColor else { throw SmokeFailure.failed("Patch not shown in color") }
+        try await show("Movie.srt")
+        try await waitForCondition("subtitles shown") { pane.shownTextKind == .plain && pane.markdownText != nil }
+        guard pane.markdownText == subtitles, !pane.showsModeSwitch, !pane.showsQuickLook, !pane.showsPlayer else { throw SmokeFailure.failed("Subtitles not shown as text") }
+        try await show("Info.plist")
+        try await waitForCondition("property list shown") { pane.shownTextKind == .propertyList && pane.markdownText != nil }
+        guard pane.markdownText?.contains("<key>Name</key>") == true, pane.markdownText?.contains("<string>Ana</string>") == true, colored(),
+              pane.noticeText == L10n.text("preview.plist.binary"), !pane.showsModeSwitch else {
+            throw SmokeFailure.failed("Binary property list: notice '\(pane.noticeText)', text \(pane.markdownText ?? "-")")
+        }
+
+        // A notebook: its cells as a document, with the file's JSON as the source.
+        try await show("Notebook.ipynb")
+        try await waitForCondition("notebook shown") { pane.markdownText?.contains("Notebook title") == true }
+        guard let cells = pane.markdownText, pane.showsModeSwitch, !pane.showsQuickLook, cells.contains("print(6 * 7)"), cells.contains("42"),
+              cells.contains(L10n.text("preview.notebook.image")), !cells.contains("nbformat") else {
+            throw SmokeFailure.failed("Notebook: \(pane.markdownText ?? "-")")
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try captureWindow("-notebook.png")
+        pane.selectMarkdownMode(.source)
+        guard pane.markdownText == notebook else { throw SmokeFailure.failed("Notebook source view") }
+        pane.selectMarkdownMode(.formatted)
+
+        // Close to a megabyte: laid out again and colored without holding the main thread.
+        let started = ContinuousClock.now
+        var longestStall = Duration.zero
+        var last = ContinuousClock.now
+        try await show("Large.json")
+        while !(pane.shownTextKind == .json(lines: false) && pane.markdownText != nil) {
+            guard ContinuousClock.now - started < .seconds(30) else { throw SmokeFailure.failed("Large JSON not shown") }
+            try await Task.sleep(for: .milliseconds(5))
+            let now = ContinuousClock.now
+            longestStall = max(longestStall, now - last)
+            last = now
+        }
+        guard pane.showsModeSwitch, pane.markdownText?.hasSuffix("\n]") == true else { throw SmokeFailure.failed("Large JSON not laid out") }
+        guard (pane.markdownText?.utf16.count ?? .max) <= CodeHighlighter.maximumFileLength, colored() else { throw SmokeFailure.failed("Large JSON not in color") }
+        // Thousands of levels: collapsing and opening them all is one change to the text.
+        guard let largeFolding = pane.jsonFolding, let laidOut = pane.markdownText, largeFolding.regions.count == item * 2 + 1 else {
+            throw SmokeFailure.failed("Large JSON levels: \(pane.jsonFolding?.regions.count ?? 0), expected \(item * 2 + 1)")
+        }
+        var clock = ContinuousClock.now
+        largeFolding.collapseAll()
+        largeFolding.layoutManager?.ensureLayout(for: largeFolding.textContainer!)
+        let collapseTime = ContinuousClock.now - clock
+        guard largeFolding.collapsedCount == item, pane.markdownText?.hasPrefix("[\n  {\(JSONFoldMarks.placeholder)},\n  {\(JSONFoldMarks.placeholder)},") == true else {
+            throw SmokeFailure.failed("Large JSON not collapsed: \(largeFolding.collapsedCount) of \(item)")
+        }
+        clock = ContinuousClock.now
+        guard largeFolding.toggle(at: 4) else { throw SmokeFailure.failed("Large JSON: the first item did not open") }
+        let toggleTime = ContinuousClock.now - clock
+        guard largeFolding.collapsedCount == item - 1, pane.markdownText?.hasPrefix("[\n  {\n    \"id\": 1,") == true else { throw SmokeFailure.failed("Large JSON: first item") }
+        clock = ContinuousClock.now
+        largeFolding.expandAll()
+        let expandTime = ContinuousClock.now - clock
+        guard pane.markdownText == laidOut, colored() else { throw SmokeFailure.failed("Large JSON not opened again as it was") }
+        clock = ContinuousClock.now
+        guard largeFolding.toggle(at: 0), pane.markdownText == "[\(JSONFoldMarks.placeholder)]", largeFolding.toggle(at: 0), pane.markdownText == laidOut else {
+            throw SmokeFailure.failed("Large JSON: collapsing the whole document")
+        }
+        let rootTime = ContinuousClock.now - clock
+        print("JSON FOLD TIMING: \(largeFolding.regions.count) levels; collapse all \(collapseTime), open one \(toggleTime), expand all \(expandTime), collapse and open the whole \(rootTime)")
+        guard collapseTime < .seconds(2), expandTime < .seconds(2), toggleTime < .milliseconds(500), rootTime < .seconds(2) else {
+            throw SmokeFailure.failed("Collapsing a large JSON is too slow")
+        }
+        print("TEXT PREVIEW TIMING: \(large.utf8.count / 1024) KiB of JSON (\((pane.markdownText?.utf16.count ?? 0) / 1024) KiB laid out) shown in \(ContinuousClock.now - started), longest main-thread stall \(longestStall)")
+
+        // An HTML file: the page, with its scripts not run and nothing asked of the network.
+        try await show("Page.html")
+        try await waitForCondition("HTML page shown", timeout: .seconds(30)) { pane.shownTextKind == .html && pane.htmlPreview?.pageFinished == true }
+        guard let html = pane.htmlPreview, html.showsPage, !html.pageUnavailable, pane.showsModeSwitch, !pane.showsQuickLook else { throw SmokeFailure.failed("HTML page not shown by the pane") }
+        // Long enough for the page's refresh (one second) and for anything it tried to fetch.
+        try await Task.sleep(for: .seconds(3))
+        guard html.pageTitle == "Static title" else { throw SmokeFailure.failed("The page's script ran: title '\(html.pageTitle ?? "")'") }
+        guard server.connections == 0 else { throw SmokeFailure.failed("The HTML preview made \(server.connections) connection(s)") }
+        guard pane.previewedURL?.lastPathComponent == "Page.html", html.showsPage else { throw SmokeFailure.failed("The page left its file") }
+        // The listener does count: a request of the test's own reaches it.
+        _ = try? await URLSession(configuration: .ephemeral).data(from: URL(string: remote + "/control")!)
+        try await waitForCondition("control connection counted") { server.connections >= 1 }
+        if let capture, let picture = await html.snapshotForSmoke(), let data = picture.tiffRepresentation,
+           let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) {
+            try png.write(to: URL(fileURLWithPath: capture + "-html.png"))
+        }
+        pane.selectMarkdownMode(.source)
+        guard !html.showsPage, html.sourceText == page else { throw SmokeFailure.failed("HTML source view") }
+        try await Task.sleep(for: .milliseconds(200))
+        try captureWindow("-html-source.png")
+        pane.selectMarkdownMode(.formatted)
+        guard html.showsPage else { throw SmokeFailure.failed("HTML did not return to the page") }
+        // A link of the page is opened only after its address is shown and accepted.
+        let confirmation = html.linkConfirmation(for: URL(string: remote + "/somewhere?x=1")!)
+        guard confirmation.buttons.map(\.title) == [L10n.text("command.open"), L10n.text("dialog.cancel")],
+              confirmation.messageText == L10n.text("preview.html.open_link"), confirmation.informativeText == "127.0.0.1\n\n" + remote + "/somewhere?x=1",
+              html.linkConfirmation(for: URL(string: "https://apple.com@example.net/" + String(repeating: "a", count: 900))!).informativeText
+                  == "example.net\n\n" + String(("https://apple.com@example.net/" + String(repeating: "a", count: 900)).prefix(300)) + "…",
+              html.linkConfirmation(for: URL(string: "mailto:someone@example.com")!).informativeText == "mailto:someone@example.com" else {
+            throw SmokeFailure.failed("The link confirmation: \(confirmation.messageText) / \(confirmation.informativeText)")
+        }
+        print("HTML PREVIEW: navigations refused \(html.refusedNavigations)")
+        // The frame and the refresh were refused by the page's delegate, not only by its rules.
+        guard html.refusedNavigations >= 2 else { throw SmokeFailure.failed("The page's navigations were not refused: \(html.refusedNavigations)") }
+        // The web view's menu keeps what copies and loses what downloads, opens or reloads.
+        let webMenu = NSMenu()
+        for identifier in ["WKMenuItemIdentifierOpenLinkInNewWindow", "WKMenuItemIdentifierDownloadLinkedFile", "WKMenuItemIdentifierCopyLink", "",
+                           "WKMenuItemIdentifierDownloadImage", "WKMenuItemIdentifierCopy", "", "WKMenuItemIdentifierReload"] {
+            let item = identifier.isEmpty ? NSMenuItem.separator() : NSMenuItem(title: identifier, action: nil, keyEquivalent: "")
+            if !identifier.isEmpty { item.identifier = NSUserInterfaceItemIdentifier(identifier) }
+            webMenu.addItem(item)
+        }
+        HTMLPreviewWebView.trim(webMenu)
+        guard webMenu.items.map({ $0.isSeparatorItem ? "-" : $0.identifier?.rawValue ?? "?" }) == ["WKMenuItemIdentifierCopyLink", "-", "WKMenuItemIdentifierCopy"] else {
+            throw SmokeFailure.failed("The page's menu: \(webMenu.items.map { $0.identifier?.rawValue ?? "-" })")
+        }
+
+        // A page that was put away, and is still alive, stays cut off from the network.
+        let connections = server.connections
+        browser.navigate(.visit(root))
+        try await waitForListing(browser)
+        try await waitForCondition("HTML preview put away") { pane.htmlPreview == nil }
+        try await Task.sleep(for: .seconds(2))
+        guard server.connections == connections else { throw SmokeFailure.failed("The HTML page reached the network after its preview closed") }
+        _ = html
     }
 
     private func testFolderShortcuts(root: URL, browser: ExplorerWindowController) async throws {

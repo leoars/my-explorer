@@ -81,6 +81,9 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 - El panel de vista previa muestra imágenes, vídeo y audio con controles de reproducción, PDF con paso de páginas y los demás tipos mediante Vista Rápida (Quick Look).
 - Los vídeos AVI (H.264, HEVC o Motion JPEG, con sonido PCM, AAC o MP3) se reproducen en el panel de vista previa y en el visor, sin conversiones lentas.
 - Los archivos Markdown se muestran con formato en el panel de vista previa (títulos, listas y listas de tareas, tablas, código con resaltado de sintaxis, notas al pie, imágenes de la misma carpeta), con un selector para ver el texto original. Las imágenes remotas no se descargan y los enlaces solo se abren con un clic.
+- Los archivos de código y de configuración se muestran en color en el panel de vista previa. El JSON se reorganiza con sangría, con niveles que se contraen y un conmutador para ver el texto tal como está escrito; un archivo HTML se muestra como página, con los scripts desactivados y sin ningún acceso a la red, y un enlace a la web solo se abre después de que confirmes su dirección.
+- Los archivos CSV y TSV se muestran como tabla, con el encabezado fijo mientras se desplazan las filas y un conmutador para ver el texto.
+- ZIP, TAR, 7z, RAR y otros archivos comprimidos muestran la lista de lo que contienen, con tamaños y fechas, sin extraer nada. Los parches, subtítulos, listas de propiedades y cuadernos de Jupyter se muestran como texto legible; nada de un cuaderno se ejecuta.
 - El visor abre imágenes, vídeos y audio en una ventana propia, avanza por los archivos de la carpeta con las flechas y permite un zoom del 1 % al 800 %.
 - Las imágenes animadas (WebP, GIF, APNG) se reproducen.
 - La reproducción automática de vídeos se puede desactivar en Opciones.

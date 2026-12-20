@@ -81,6 +81,9 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 - Il riquadro di anteprima mostra immagini, video e audio con i controlli di riproduzione, i PDF con lo scorrimento delle pagine e gli altri tipi tramite Visualizzazione rapida (Quick Look).
 - I video AVI (H.264, HEVC o Motion JPEG, con audio PCM, AAC o MP3) si riproducono nel pannello di anteprima e nel visualizzatore, senza conversioni lente.
 - I file Markdown sono mostrati formattati nel riquadro di anteprima (titoli, elenchi ed elenchi di attività, tabelle, codice con evidenziazione della sintassi, note a piè di pagina, immagini della stessa cartella), con un selettore per vedere il testo sorgente. Le immagini remote non vengono scaricate e i link si aprono solo con un clic.
+- I file di codice e di configurazione sono mostrati a colori nel riquadro di anteprima. Il JSON è riorganizzato con rientri, con livelli che si comprimono e un selettore per passare al testo così com’è scritto; un file HTML è mostrato come pagina, con gli script disattivati e senza alcun accesso alla rete, e un link al web si apre solo dopo che ne hai confermato l’indirizzo.
+- I file CSV e TSV sono mostrati come tabella, con l’intestazione fissa mentre le righe scorrono e un selettore per passare al testo.
+- ZIP, TAR, 7z, RAR e altri archivi mostrano l’elenco di ciò che contengono, con dimensioni e date, senza estrarre nulla. Patch, sottotitoli, elenchi di proprietà e notebook Jupyter sono mostrati come testo leggibile; nulla di un notebook viene eseguito.
 - Il visualizzatore apre immagini, video e audio in una finestra dedicata, scorre i file della cartella con le frecce e ingrandisce dall’1% all’800%.
 - Le immagini animate (WebP, GIF, APNG) vengono riprodotte.
 - La riproduzione automatica dei video si può disattivare in Opzioni.

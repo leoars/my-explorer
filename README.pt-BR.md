@@ -81,6 +81,9 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 - O painel de visualização mostra imagens, vídeo e áudio com controles de reprodução, PDF com passagem de páginas e os demais tipos pelo Quick Look.
 - Vídeos AVI (H.264, HEVC ou Motion JPEG, com som PCM, AAC ou MP3) tocam no painel de visualização e no visualizador, sem conversão demorada.
 - Arquivos Markdown aparecem formatados no painel de visualização (títulos, listas e listas de tarefas, tabelas, código com realce de sintaxe, notas de rodapé, imagens da mesma pasta), com um botão para ver o texto original. Imagens remotas não são baixadas, e os links só abrem com um clique.
+- Arquivos de código e de configuração aparecem coloridos no painel de visualização. JSON é reorganizado com recuo, com níveis que se recolhem e alternância para o texto como escrito; um arquivo HTML aparece como página, com scripts desligados e sem nenhum acesso à rede, e um link para a web só abre depois que você confirma o endereço.
+- Arquivos CSV e TSV aparecem como tabela, com o cabeçalho fixo enquanto as linhas rolam e alternância para o texto.
+- ZIP, TAR, 7z, RAR e outros arquivos compactados mostram a lista do que contêm, com tamanhos e datas, sem extrair nada. Patches, legendas, listas de propriedades e notebooks Jupyter aparecem como texto legível; nada de um notebook é executado.
 - O visualizador abre imagens, vídeos e áudios em janela própria, avança pelos arquivos da pasta com as setas e dá zoom de 1% a 800%.
 - Imagens animadas (WebP, GIF, APNG) são reproduzidas.
 - A reprodução automática de vídeos pode ser desligada em Opções.

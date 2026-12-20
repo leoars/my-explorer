@@ -35,9 +35,17 @@ final class PreviewPaneController: NSViewController {
     private var pdfBar: NSStackView?
     private var pdfPageLabel: NSTextField?
     private var pdfPageObserver: NSObjectProtocol?
+    /// Formatted text: a Markdown document, or a file of code or JSON.
     private var markdownView: MarkdownPreviewView?
+    private var htmlView: HTMLPreviewView?
+    private var tableView: TablePreviewView?
+    /// The kind of the code, JSON or HTML file that is showing; nil for everything else.
+    private(set) var shownTextKind: TextPreviewKind?
+    /// Something to know about what is showing, such as a JSON file that is not valid.
+    private let notice = NSTextField(wrappingLabelWithString: "")
     private let markdownMode = NSSegmentedControl()
-    /// Formatted or source: the choice carries over to the next Markdown file while the app runs.
+    /// Formatted or source: the choice carries over to the next Markdown, JSON or HTML file while
+    /// the app runs.
     private static var markdownPreference: MarkdownPreviewView.Mode = .formatted
     /// The item whose download this pane is waiting for.
     private var downloading: URL?
@@ -94,6 +102,13 @@ final class PreviewPaneController: NSViewController {
         markdownMode.setAccessibilityLabel(L10n.text("preview.markdown.mode"))
         markdownMode.setAccessibilityIdentifier("explorer.preview.markdown.mode")
         markdownMode.isHidden = true
+        notice.font = ExplorerStyle.font(.bars)
+        notice.textColor = .secondaryLabelColor
+        notice.maximumNumberOfLines = 0
+        notice.isSelectable = false
+        notice.isHidden = true
+        notice.setAccessibilityIdentifier("explorer.preview.notice")
+        actionsStack.addArrangedSubview(notice)
         actionsStack.addArrangedSubview(markdownMode)
         actionsStack.addArrangedSubview(ocrButton)
         actionsStack.addArrangedSubview(actionsButton)
@@ -149,6 +164,7 @@ final class PreviewPaneController: NSViewController {
             placeholder.centerYAnchor.constraint(equalTo: previewContainer.centerYAnchor),
             placeholder.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             placeholder.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            notice.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
             view.widthAnchor.constraint(greaterThanOrEqualToConstant: 220)
         ])
     }
@@ -179,7 +195,7 @@ final class PreviewPaneController: NSViewController {
         // state changes, the file does not): neither may stop the wait or rebuild what is shown.
         let sameFile = previewedURL == entry.url && displayedEntry.map {
             $0.url == entry.url && $0.size == entry.size && $0.modified == entry.modified && $0.isAlias == entry.isAlias } == true
-        let showing = !imageView.isHidden || !playerView.isHidden || quickLook != nil || pdfView != nil || markdownView != nil
+        let showing = !imageView.isHidden || !playerView.isHidden || quickLook != nil || pdfView != nil || markdownView != nil || htmlView != nil || tableView != nil
         if sameFile, downloading == entry.url || showing { displayedEntry = entry; return }
         guard displayedEntry != entry || previewedURL != entry.url else { return }
         closePreview()
@@ -197,12 +213,15 @@ final class PreviewPaneController: NSViewController {
         let rawEdge = pointEdge * (view.window?.backingScaleFactor ?? 2)
         let pixelEdge = rawEdge.isFinite ? Int(ceil(min(1600, max(320, rawEdge)))) : 640
         let loader = imageLoader
+        let imageNote = L10n.text("preview.notebook.image")
         // Coalesce keyboard navigation before opening any payload or starting Quick Look.
         loadTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) {
-                PreviewImageLoader.markdown(await loader.prepare(entry, image: isImage, maximumEdge: pixelEdge), entry: entry)
+                let prepared = PreviewImageLoader.markdown(await loader.prepare(entry, image: isImage, maximumEdge: pixelEdge), entry: entry)
+                let notebook = PreviewImageLoader.notebook(prepared, entry: entry, imageNote: imageNote)
+                return PreviewImageLoader.table(PreviewImageLoader.text(notebook, entry: entry), entry: entry)
             }
             let prepared = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, let self, self.generation == expectedGeneration,
@@ -217,12 +236,18 @@ final class PreviewPaneController: NSViewController {
                 self.animateIfAnimated(entry.url, generation: expectedGeneration)
             case .markdown(let url, let payload):
                 self.installMarkdown(url, payload, entryURL: entry.url)
+            case .text(let url, let payload):
+                self.installText(url, payload, entryURL: entry.url)
+            case .table(_, let payload):
+                self.installTable(payload, entryURL: entry.url)
             case .quickLook(let url):
                 if kind == .video || kind == .audio { self.installVideo(url) }
                 else if UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true { self.installPDF(url) }
                 else { self.installQuickLook(url) }
             case .needsDownload:
-                let small = kind == .image || ((kind == .video || kind == .audio) && (entry.size ?? .max) <= Self.automaticVideoDownloadLimit)
+                // A ".ts" file that is only in iCloud may be source code, not a short video.
+                let small = kind == .image || ((kind == .video || kind == .audio) && (entry.size ?? .max) <= Self.automaticVideoDownloadLimit
+                                                && !TextPreviewFile.mayBeTransportStream(entry.url))
                 if small, self.downloadAttempted != entry.url { self.download(entry, generation: expectedGeneration) }
                 else { self.clear(messageKey: "preview.needs_download") }
             case .unavailable: self.clear(messageKey: "preview.unavailable")
@@ -357,10 +382,7 @@ final class PreviewPaneController: NSViewController {
         let expectedGeneration = generation
         placeholder.stringValue = L10n.text("status.loading")
         placeholder.isHidden = false
-        let style = MarkdownRenderStyle(baseSize: CGFloat(ExplorerStyle.preferences.fontSize(for: .files)),
-                                        imageFormat: L10n.text("preview.markdown.image"),
-                                        untitledImage: L10n.text("preview.markdown.image.untitled"),
-                                        footnoteBack: L10n.text("preview.markdown.footnote.back"))
+        let style = renderStyle()
         loadTask = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) {
                 RenderedMarkdown(text: MarkdownRenderer.render(payload.document, documentURL: url, style: style))
@@ -381,7 +403,152 @@ final class PreviewPaneController: NSViewController {
             ])
             self.markdownView = view
             self.markdownMode.selectedSegment = view.mode.rawValue
+            self.markdownMode.setAccessibilityLabel(L10n.text("preview.markdown.mode"))
             self.markdownMode.isHidden = false
+            self.placeholder.isHidden = true
+        }
+    }
+
+    private func renderStyle() -> MarkdownRenderStyle {
+        MarkdownRenderStyle(baseSize: CGFloat(ExplorerStyle.preferences.fontSize(for: .files)),
+                            imageFormat: L10n.text("preview.markdown.image"),
+                            untitledImage: L10n.text("preview.markdown.image.untitled"),
+                            footnoteBack: L10n.text("preview.markdown.footnote.back"))
+    }
+
+    /// Code is shown as written, in color. A JSON file is laid out again, its objects and arrays
+    /// collapsing one by one, with a switch to the text as it is in the file; one that is not valid stays as written, with a line saying where
+    /// it fails. An HTML file is shown as a page, with a switch to its source.
+    private func installText(_ url: URL, _ payload: TextPayload, entryURL: URL) {
+        let expectedGeneration = generation
+        placeholder.stringValue = L10n.text("status.loading")
+        placeholder.isHidden = false
+        let style = renderStyle()
+        let language: String, shown: String
+        switch payload.kind {
+        case .json: language = "json"; shown = payload.formatted ?? payload.source
+        case .html: language = "html"; shown = payload.source
+        case .code(let name): language = name; shown = payload.source
+        case .plain: language = ""; shown = payload.source
+        case .diff: language = "diff"; shown = payload.source
+        case .propertyList: language = payload.language ?? "xml"; shown = payload.source
+        }
+        let folds = payload.formatted != nil
+        loadTask = Task { [weak self] in
+            let worker = Task.detached(priority: .userInitiated) { () -> (RenderedMarkdown, [JSONFoldRegion]) in
+                let text = MarkdownRenderer.code(shown, language: language, style: style)
+                let regions = folds ? JSONFolds.regions(in: shown) : []
+                return (RenderedMarkdown(text: regions.isEmpty ? text : JSONFoldMarks.mark(text, regions: regions)), regions)
+            }
+            let (rendered, regions) = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, let self, self.generation == expectedGeneration, self.previewedURL == entryURL else { return }
+            self.loadTask = nil
+            let width = self.previewContainer.bounds.width
+            let content: NSView
+            var switches = false
+            if payload.kind == .html {
+                let view = HTMLPreviewView(file: url, source: rendered.text, text: payload.source, style: style, mode: Self.markdownPreference, width: width)
+                view.onRevealFile = { [weak self] target in self?.onRevealFile?(target) }
+                view.onPageUnavailable = { [weak self, weak view] in
+                    guard let self, let view, self.htmlView === view else { return }
+                    self.markdownMode.isHidden = true
+                }
+                self.htmlView = view
+                self.markdownMode.selectedSegment = view.mode.rawValue
+                switches = true
+                content = view
+            } else {
+                // Only a JSON file that was laid out again has two ways of being shown.
+                switches = payload.formatted != nil
+                let view = MarkdownPreviewView(formatted: rendered.text, source: payload.source, style: style,
+                                               mode: switches ? Self.markdownPreference : .formatted, width: width, folds: regions)
+                self.markdownView = view
+                self.markdownMode.selectedSegment = view.mode.rawValue
+                content = view
+            }
+            content.translatesAutoresizingMaskIntoConstraints = false
+            self.previewContainer.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: self.previewContainer.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: self.previewContainer.trailingAnchor),
+                content.topAnchor.constraint(equalTo: self.previewContainer.topAnchor),
+                content.bottomAnchor.constraint(equalTo: self.previewContainer.bottomAnchor)
+            ])
+            self.shownTextKind = payload.kind
+            self.markdownMode.setAccessibilityLabel(L10n.text("preview.text.mode"))
+            self.markdownMode.isHidden = !switches
+            if let line = payload.invalidLine {
+                self.notice.stringValue = L10n.format("preview.json.invalid", line.formatted(.number.locale(L10n.current.locale)))
+                self.notice.isHidden = false
+            } else if payload.converted {
+                self.notice.stringValue = L10n.text("preview.plist.binary")
+                self.notice.isHidden = false
+            }
+            self.placeholder.isHidden = true
+        }
+    }
+
+    /// A CSV or TSV file is shown as a table, with a switch to its text; an archive, as the list
+    /// of what it holds. Past the rows shown, a line says how many there are.
+    private func installTable(_ payload: TablePayload, entryURL: URL) {
+        let expectedGeneration = generation
+        placeholder.stringValue = L10n.text("status.loading")
+        placeholder.isHidden = false
+        let style = renderStyle()
+        let language = L10n.current
+        let titles = (name: L10n.text("column.name"), size: L10n.text("column.size"), modified: L10n.text("column.modified"))
+        loadTask = Task { [weak self] in
+            let worker = Task.detached(priority: .userInitiated) { () -> (PreviewGrid, RenderedMarkdown?, String) in
+                switch payload {
+                case .delimited(let table, let source):
+                    let columns = (0..<table.columnCount).map { index -> PreviewGrid.Column in
+                        let title = index < table.header.count ? table.header[index].split(whereSeparator: \.isNewline).joined(separator: " ") : ""
+                        return PreviewGrid.Column(title: title.isEmpty ? language.number(index + 1) : title)
+                    }
+                    return (PreviewGrid(columns: columns, rows: table.rows, numbered: true),
+                            RenderedMarkdown(text: MarkdownRenderer.code(source, language: nil, style: style)), source)
+                case .archive(let listing):
+                    let rows = listing.entries.map { entry in
+                        [entry.isDirectory ? entry.path + "/" : entry.path, entry.size.map(language.bytes) ?? "", entry.modified.map(language.date) ?? ""]
+                    }
+                    let columns = [PreviewGrid.Column(title: titles.name), PreviewGrid.Column(title: titles.size, alignsRight: true), PreviewGrid.Column(title: titles.modified)]
+                    return (PreviewGrid(columns: columns, rows: rows), nil, "")
+                }
+            }
+            let (grid, source, text) = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, let self, self.generation == expectedGeneration, self.previewedURL == entryURL else { return }
+            self.loadTask = nil
+            let view = TablePreviewView(grid: grid, source: source?.text, sourceText: text, style: style,
+                                        mode: source == nil ? .formatted : Self.markdownPreference, width: self.previewContainer.bounds.width)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            self.previewContainer.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: self.previewContainer.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: self.previewContainer.trailingAnchor),
+                view.topAnchor.constraint(equalTo: self.previewContainer.topAnchor),
+                view.bottomAnchor.constraint(equalTo: self.previewContainer.bottomAnchor)
+            ])
+            self.tableView = view
+            self.markdownMode.selectedSegment = view.mode.rawValue
+            self.markdownMode.setAccessibilityLabel(L10n.text("preview.text.mode"))
+            self.markdownMode.isHidden = source == nil
+            switch payload {
+            case .delimited(let table, _):
+                var lines: [String] = []
+                if table.totalRows > table.rows.count {
+                    lines.append(L10n.format("preview.table.rows_limited", language.number(table.rows.count), language.number(table.totalRows)))
+                }
+                if table.columnsCut { lines.append(L10n.format("preview.table.columns_limited", language.number(table.columnCount))) }
+                self.notice.stringValue = lines.joined(separator: language.language == .japanese ? "" : " ")
+            case .archive(let listing):
+                var lines = [language.itemCount(listing.totalEntries) + (listing.totalBytes.map { " · " + language.bytes($0) } ?? "")]
+                if listing.totalEntries > listing.entries.count { lines.append(L10n.format("preview.archive.limited", language.number(listing.entries.count))) }
+                if !listing.complete { lines.append(L10n.text("preview.archive.incomplete")) }
+                if listing.encrypted { lines.append(L10n.text("preview.archive.encrypted")) }
+                // Japanese sets no space after its full stop.
+                self.notice.stringValue = lines.joined(separator: language.language == .japanese ? "" : " ")
+            }
+            self.notice.isHidden = self.notice.stringValue.isEmpty
             self.placeholder.isHidden = true
         }
     }
@@ -390,6 +557,8 @@ final class PreviewPaneController: NSViewController {
         guard let mode = MarkdownPreviewView.Mode(rawValue: sender.selectedSegment) else { return }
         Self.markdownPreference = mode
         markdownView?.setMode(mode)
+        htmlView?.setMode(mode)
+        tableView?.setMode(mode)
     }
 
     var markdownText: String? { markdownView?.displayedText }
@@ -397,7 +566,13 @@ final class PreviewPaneController: NSViewController {
     var markdownImageCount: Int { markdownView?.loadedImageCount ?? 0 }
     var markdownImagesSettled: Bool { markdownView?.imagesSettled ?? false }
     var markdownStorage: NSTextStorage? { markdownView?.formattedStorage }
+    var jsonFolding: JSONFoldingTextView? { markdownView?.foldingView }
     var showsQuickLook: Bool { quickLook != nil }
+    var showsPlayer: Bool { !playerView.isHidden }
+    var noticeText: String { notice.isHidden ? "" : notice.stringValue }
+    var showsModeSwitch: Bool { !markdownMode.isHidden }
+    var htmlPreview: HTMLPreviewView? { htmlView }
+    var tablePreview: TablePreviewView? { tableView }
     /// The actions of the shown document's context menu, as a right-click builds it.
     func markdownContextMenuActions() -> [String]? { markdownView?.contextMenuActions() }
     func selectMarkdownMode(_ mode: MarkdownPreviewView.Mode) {
@@ -499,6 +674,11 @@ final class PreviewPaneController: NSViewController {
         animation?.stop(); animation = nil
         closePDF()
         markdownView?.tearDown(); markdownView = nil
+        htmlView?.tearDown(); htmlView = nil
+        tableView?.tearDown(); tableView = nil
+        shownTextKind = nil
+        notice.isHidden = true
+        notice.stringValue = ""
         markdownMode.isHidden = true
         detachPlayback()
         downloading = nil

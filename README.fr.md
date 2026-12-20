@@ -81,6 +81,9 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 - Le volet d’aperçu affiche les images, la vidéo et l’audio avec des commandes de lecture, les PDF avec le défilement des pages et les autres types grâce à Coup d’œil (Quick Look).
 - Les vidéos AVI (H.264, HEVC ou Motion JPEG, avec son PCM, AAC ou MP3) se lisent dans le panneau d’aperçu et dans la visionneuse, sans conversion lente.
 - Les fichiers Markdown s’affichent mis en forme dans le volet d’aperçu (titres, listes et listes de tâches, tableaux, code avec coloration syntaxique, notes de bas de page, images du même dossier), avec un bouton pour voir le texte source. Les images distantes ne sont pas téléchargées et les liens ne s’ouvrent que d’un clic.
+- Les fichiers de code et de configuration s’affichent en couleur dans le volet d’aperçu. Le JSON est remis en forme avec une indentation, des niveaux qui se replient et une bascule vers le texte tel qu’il est écrit ; un fichier HTML s’affiche comme une page, scripts désactivés et sans aucun accès au réseau, et un lien vers le web ne s’ouvre qu’après confirmation de son adresse.
+- Les fichiers CSV et TSV s’affichent sous forme de tableau, avec l’en-tête fixe pendant le défilement des lignes et une bascule vers le texte.
+- Les archives ZIP, TAR, 7z, RAR et autres affichent la liste de leur contenu, avec tailles et dates, sans rien extraire. Les correctifs, sous-titres, listes de propriétés et notebooks Jupyter s’affichent comme du texte lisible ; rien dans un notebook n’est exécuté.
 - La visionneuse ouvre les images, les vidéos et les fichiers audio dans une fenêtre à part, passe d’un fichier du dossier à l’autre avec les flèches et zoome de 1 % à 800 %.
 - Les images animées (WebP, GIF, APNG) sont lues.
 - La lecture automatique des vidéos peut être désactivée dans Options.

@@ -3840,12 +3840,30 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         else if let application = suiteEditorApplication(opening: entry) {
             FileCommands.shared.open([entry.url], withApplicationAt: application)
         }
+        else if TextPreviewFile.mayBeTransportStream(entry.url), MediaKind.detect(entry) != nil { openTransportStreamOrSource(entry, among: visibleEntries) }
         else if MediaKind.detect(entry) != nil, let onOpenMedia {
             onOpenMedia(visibleEntries, entry.url)
         }
         else if !NSWorkspace.shared.open(entry.url) {
             errorLabel.stringValue = L10n.format("error.open_file", entry.name)
             errorLabel.isHidden = false
+        }
+    }
+
+    /// The system takes `.ts` for video, and TypeScript source has that extension too. Which one
+    /// this file is takes reading its first bytes, off the main thread: video goes to the viewer,
+    /// source to its application. Nothing happens if the person moved on meanwhile.
+    private func openTransportStreamOrSource(_ entry: FileEntry, among entries: [FileEntry]) {
+        let tabID = workspace.activeID, folder = session.history.current.url.explorerIdentity
+        Task { @MainActor [weak self] in
+            let video = await Task.detached { TextPreviewFile.isTransportStream(entry.url) }.value
+            guard let self, self.workspace.activeID == tabID, self.session.history.current.url.explorerIdentity == folder,
+                  !self.session.blocksInteraction else { return }
+            if video, let onOpenMedia = self.onOpenMedia { onOpenMedia(entries, entry.url) }
+            else if !NSWorkspace.shared.open(entry.url) {
+                self.errorLabel.stringValue = L10n.format("error.open_file", entry.name)
+                self.errorLabel.isHidden = false
+            }
         }
     }
 
@@ -3872,6 +3890,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         let entry = FileEntry(url: url, name: url.lastPathComponent, isDirectory: false)
         if let place = entry.browsingURL { navigate(.visit(place)) }
         else if let application = suiteEditorApplication(opening: entry) { FileCommands.shared.open([url], withApplicationAt: application) }
+        else if TextPreviewFile.mayBeTransportStream(url), MediaKind.detect(entry) != nil { openTransportStreamOrSource(entry, among: [entry]) }
         else if MediaKind.detect(entry) != nil, let onOpenMedia { onOpenMedia([entry], url) }
         else if !NSWorkspace.shared.open(url) {
             errorLabel.stringValue = L10n.format("error.open_file", entry.name)

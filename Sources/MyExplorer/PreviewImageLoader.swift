@@ -14,8 +14,28 @@ struct MarkdownPayload: Sendable {
     let document: MarkdownDocument
 }
 
+/// A file of code, JSON or HTML read off the main thread.
+struct TextPayload: Sendable {
+    let kind: TextPreviewKind
+    let source: String
+    /// A JSON file laid out again; nil when it is shown as written.
+    let formatted: String?
+    /// The line where a JSON file stops being JSON.
+    let invalidLine: Int?
+    /// The file is a binary property list, shown as the XML it was written out as.
+    var converted = false
+    /// What a property list is colored as: XML, JSON, or nothing for the old text format.
+    var language: String?
+}
+
+/// A file shown as a table: the records of a CSV file, with its text, or what an archive holds.
+enum TablePayload: Sendable {
+    case delimited(DelimitedTable, source: String)
+    case archive(ArchiveListing)
+}
+
 enum PreviewPreparation: Sendable {
-    case image(PreviewThumbnail), quickLook(URL), markdown(URL, MarkdownPayload), needsDownload, unavailable
+    case image(PreviewThumbnail), quickLook(URL), markdown(URL, MarkdownPayload), text(URL, TextPayload), table(URL, TablePayload), needsDownload, unavailable
 }
 
 /// One image decoder and a bounded LRU cache shared by rebuilt preview panes.
@@ -63,6 +83,60 @@ actor PreviewImageLoader {
         return .markdown(url, MarkdownPayload(source: text, document: MarkdownDocument.parse(text)))
     }
 
+    /// Code, JSON and HTML that `prepare` passed to Quick Look are read here instead, as Markdown
+    /// is. Too large, unreadable, not UTF-8 or with a NUL in it: it stays with Quick Look. A `.ts`
+    /// file that is video (an MPEG transport stream) is left to the player.
+    nonisolated static func text(_ prepared: PreviewPreparation, entry: FileEntry) -> PreviewPreparation {
+        guard case .quickLook(let url) = prepared, let kind = TextPreviewFile.kind(of: url) ?? TextPreviewFile.kind(of: entry.url) else { return prepared }
+        if TextPreviewFile.mayBeTransportStream(url), TextPreviewFile.isTransportStream(url) { return prepared }
+        if kind == .propertyList {
+            // Often binary: read as bytes and written out as XML.
+            guard case .success(let data) = MarkdownFile.loadData(url), let list = PropertyListText.xml(from: data) else { return prepared }
+            guard !Task.isCancelled else { return .unavailable }
+            return .text(url, TextPayload(kind: kind, source: list.text, formatted: nil, invalidLine: nil, converted: list.converted, language: list.language))
+        }
+        guard case .text(let text) = MarkdownFile.load(url), !text.utf8.contains(0) else { return prepared }
+        guard !Task.isCancelled else { return .unavailable }
+        var formatted: String?, invalidLine: Int?
+        if case .json(let lines) = kind {
+            switch JSONFormatter.format(text, lines: lines) {
+            case .formatted(let result): formatted = result
+            // JSON with comments, as editors write their settings: shown as written, without
+            // calling it invalid.
+            case .invalid(let line): invalidLine = !lines && JSONFormatter.isJSONWithComments(text) ? nil : line
+            case .tooLarge: break
+            }
+        }
+        guard !Task.isCancelled else { return .unavailable }
+        return .text(url, TextPayload(kind: kind, source: text, formatted: formatted, invalidLine: invalidLine))
+    }
+
+    /// A CSV or TSV file becomes a table, and an archive the list of what it holds, read from its
+    /// headers. What cannot be read that way stays with Quick Look.
+    nonisolated static func table(_ prepared: PreviewPreparation, entry: FileEntry) -> PreviewPreparation {
+        guard case .quickLook(let url) = prepared else { return prepared }
+        if DelimitedText.isDelimited(url) || DelimitedText.isDelimited(entry.url) {
+            guard case .text(let text) = MarkdownFile.load(url), !text.utf8.contains(0),
+                  let table = DelimitedText.parse(text, delimiter: DelimitedText.delimiter(for: url) ?? DelimitedText.delimiter(for: entry.url)) else { return prepared }
+            return Task.isCancelled ? .unavailable : .table(url, .delimited(table, source: text))
+        }
+        if ArchiveListingReader.isArchive(url) || ArchiveListingReader.isArchive(entry.url) {
+            guard let listing = ArchiveListingReader.read(url) else { return Task.isCancelled ? .unavailable : prepared }
+            return .table(url, .archive(listing))
+        }
+        return prepared
+    }
+
+    /// A Jupyter notebook is shown as the Markdown its cells make, with the file's own text as
+    /// its source. `imageNote` stands for an output that is a picture.
+    nonisolated static func notebook(_ prepared: PreviewPreparation, entry: FileEntry, imageNote: String) -> PreviewPreparation {
+        guard case .quickLook(let url) = prepared, NotebookDocument.isNotebook(url) || NotebookDocument.isNotebook(entry.url) else { return prepared }
+        guard case .text(let text) = MarkdownFile.load(url), let document = NotebookDocument.document(from: text, imageNote: imageNote) else {
+            return Task.isCancelled ? .unavailable : prepared
+        }
+        return .markdown(url, MarkdownPayload(source: text, document: document))
+    }
+
     func prepare(_ entry: FileEntry, image: Bool, maximumEdge: Int) -> PreviewPreparation {
         guard !Task.isCancelled else { return .unavailable }
         let url: URL
@@ -85,9 +159,13 @@ actor PreviewImageLoader {
             return .image(hit.thumbnail)
         }
         return autoreleasepool {
-            guard !Task.isCancelled,
-                  let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  !Task.isCancelled else { return .unavailable }
+            // An SVG is a picture this decoder does not read and Quick Look does. Any other file
+            // it cannot read is a damaged picture: there is no preview of it.
+            let vector = ["svg", "svgz"].contains(url.pathExtension.lowercased()) || ["svg", "svgz"].contains(entry.url.pathExtension.lowercased())
+            let unreadable: PreviewPreparation = vector ? .quickLook(url) : .unavailable
+            guard !Task.isCancelled else { return .unavailable }
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return unreadable }
+            guard !Task.isCancelled else { return .unavailable }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: edge,
@@ -96,8 +174,10 @@ actor PreviewImageLoader {
                 kCGImageSourceShouldAllowFloat: false
             ]
             decodeCount += 1
-            guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-                  !Task.isCancelled else { return .unavailable }
+            guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return Task.isCancelled ? .unavailable : unreadable
+            }
+            guard !Task.isCancelled else { return .unavailable }
             let thumbnail = PreviewThumbnail(image: decoded)
             let cost = decoded.bytesPerRow * decoded.height
             if cost <= maximumCost {

@@ -28,6 +28,9 @@ enum FileTypeIcon {
             return Appearance(symbol: "tablecells.fill", color: .systemGreen, icon: .sheet)
         }
         if type?.conforms(to: .image) == true { return Appearance(symbol: "photo.fill", color: .systemBlue, icon: .image) }
+        // The system takes ".ts" for video (an MPEG transport stream); it is far more often
+        // TypeScript, and the icon is chosen by the name alone.
+        if ext == "ts" { return Appearance(symbol: "chevron.left.forwardslash.chevron.right", color: .systemTeal, icon: .code) }
         if type?.conforms(to: .movie) == true || ["mkv", "avi", "webm"].contains(ext) {
             return Appearance(symbol: "film.fill", color: .systemPurple, icon: .video)
         }

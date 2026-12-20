@@ -81,6 +81,9 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 - Der Vorschaubereich zeigt Bilder, Video und Audio mit Wiedergabesteuerung, PDFs zum Blättern und alle übrigen Typen über die Übersicht (Quick Look).
 - AVI-Videos (H.264, HEVC oder Motion JPEG, mit PCM-, AAC- oder MP3-Ton) laufen im Vorschaubereich und im Viewer, ohne langwierige Umwandlung.
 - Markdown-Dateien erscheinen im Vorschaubereich formatiert (Überschriften, Listen und Aufgabenlisten, Tabellen, Code mit Syntaxhervorhebung, Fußnoten, Bilder aus demselben Ordner), mit einem Schalter für den Quelltext. Bilder aus dem Netz werden nicht geladen, und Links öffnen sich nur per Klick.
+- Code- und Konfigurationsdateien erscheinen im Vorschaubereich farbig. JSON wird mit Einrückung neu angeordnet, mit einklappbaren Ebenen und einem Umschalter zum Text, wie er geschrieben ist; eine HTML-Datei erscheint als Seite, mit deaktivierten Skripten und ohne jeden Netzwerkzugriff, und ein Link ins Web wird erst geöffnet, nachdem du seine Adresse bestätigt hast.
+- CSV- und TSV-Dateien erscheinen als Tabelle, mit feststehender Kopfzeile beim Scrollen der Zeilen und einem Umschalter zum Text.
+- ZIP, TAR, 7z, RAR und andere Archive zeigen die Liste ihres Inhalts mit Größen und Daten, ohne etwas zu entpacken. Patches, Untertitel, Property-Listen und Jupyter-Notebooks erscheinen als lesbarer Text; nichts aus einem Notebook wird ausgeführt.
 - Der Betrachter öffnet Bilder, Videos und Audiodateien in einem eigenen Fenster, wechselt mit den Pfeiltasten durch die Dateien des Ordners und zoomt von 1 % bis 800 %.
 - Animierte Bilder (WebP, GIF, APNG) werden abgespielt.
 - Die automatische Wiedergabe von Videos lässt sich in den Optionen ausschalten.

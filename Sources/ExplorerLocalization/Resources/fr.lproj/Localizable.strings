@@ -245,6 +245,18 @@
 "preview.markdown.image" = "Image : %@";
 "preview.markdown.image.untitled" = "Image";
 "preview.markdown.footnote.back" = "Retour à la référence";
+"preview.text.mode" = "Mode d’affichage";
+"preview.json.invalid" = "JSON non valide à la ligne %@. Le texte d’origine est affiché.";
+"preview.html.open_link" = "Ouvrir ce lien ?";
+"preview.json.collapse_all" = "Tout réduire";
+"preview.json.expand_all" = "Tout développer";
+"preview.table.rows_limited" = "Affichage des %1$@ premières lignes sur %2$@.";
+"preview.table.columns_limited" = "Affichage des %@ premières colonnes.";
+"preview.archive.limited" = "Affichage des %@ premiers éléments.";
+"preview.archive.incomplete" = "La lecture s’est arrêtée avant la fin : il peut y avoir d’autres éléments.";
+"preview.archive.encrypted" = "Contient des éléments protégés par mot de passe.";
+"preview.plist.binary" = "Liste de propriétés binaire, affichée en XML.";
+"preview.notebook.image" = "[image]";
 
 "font.increase" = "Agrandir toutes les polices";
 "font.decrease" = "Réduire toutes les polices";
