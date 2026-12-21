@@ -27,8 +27,28 @@ public struct StorageDeletionFailure: Error, Codable, Sendable {
     public let completed: [URL]
     public let indeterminate: [URL]
     public let cloudReason: CloudFailure.Reason?
-    public init(_ reason: Reason, completed: [URL] = [], indeterminate: [URL] = [], cloudReason: CloudFailure.Reason? = nil) {
+    /// For diagnosis only: which system call or system error became `.io`, as error domains and
+    /// codes, never a name or a path. It is logged and shown by a failing test; it is not encoded.
+    public var origin: String? = nil
+    private enum CodingKeys: String, CodingKey { case reason, completed, indeterminate, cloudReason }
+    public init(_ reason: Reason, completed: [URL] = [], indeterminate: [URL] = [], cloudReason: CloudFailure.Reason? = nil,
+                origin: String? = nil) {
         self.reason = reason; self.completed = completed; self.indeterminate = indeterminate; self.cloudReason = cloudReason
+        self.origin = origin
+    }
+    /// `.io` from a system call that just failed: keeps its name and `errno`.
+    static func io(_ call: String, _ code: Int32 = errno) -> StorageDeletionFailure {
+        StorageDeletionFailure(.io, origin: "\(call) errno \(code)")
+    }
+    /// The type, domain and code of an error and of the errors under it, outermost first.
+    static func origin(of error: any Error) -> String {
+        var parts = [String(describing: type(of: error))]
+        var current: NSError? = error as NSError
+        while let next = current, parts.count < 6 {
+            parts.append("\(next.domain) \(next.code)")
+            current = next.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " < ")
     }
 }
 public protocol StorageTrash: Sendable {
@@ -54,11 +74,31 @@ public struct SystemStorageTrash: StorageTrash {
             do { try LocalTransferRecovery.assertExportable(url) }
             catch { throw StorageDeletionFailure(Task.isCancelled ? .cancelled : .unsupportedEntry) }
             var result: NSURL?
-            do { try FileManager.default.trashItem(at: url, resultingItemURL: &result) }
-            catch where Self.isPermissionFailure(error) { throw StorageDeletionFailure(.permissionDenied) }
+            // Two items sent at once to a volume that has no Trash folder yet (a disk just mounted)
+            // both try to create it, and the one that loses is told the folder is not there. The
+            // item did not move: it is sent again, a few times, while it is still in its place.
+            for attempt in 0... {
+                do { try FileManager.default.trashItem(at: url, resultingItemURL: &result); break }
+                catch where Self.isPermissionFailure(error) { throw StorageDeletionFailure(.permissionDenied) }
+                catch where attempt < Self.trashFolderRetries && Self.isMissingTrashFolder(error) {
+                    var info = Darwin.stat()
+                    guard lstat(url.path, &info) == 0 else { throw error }
+                    try Task.checkCancellation()
+                    usleep(20_000 << UInt32(attempt))
+                }
+            }
             return result as URL?
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+    static let trashFolderRetries = 4
+    /// "Feature unsupported" over "directory not found" (`dirNFErr`): what `trashItem` answers when
+    /// the Trash folder of the volume was being created by another call at that moment.
+    static func isMissingTrashFolder(_ error: any Error) -> Bool {
+        let error = error as NSError
+        guard error.domain == NSCocoaErrorDomain, error.code == NSFeatureUnsupportedError,
+              let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+        return underlying.domain == NSOSStatusErrorDomain && underlying.code == -120
     }
     static func isPermissionFailure(_ error: any Error) -> Bool {
         let error = error as NSError
@@ -307,8 +347,9 @@ public actor StorageDeletionService {
             return StorageDeletionResult(completed: completed.values)
         } catch {
             let failure = Self.failure(error)
-            Self.log.error("Deletion stopped after \(done, privacy: .public) of \(total, privacy: .public): \(String(describing: failure.reason), privacy: .public) (\(String(describing: type(of: error)), privacy: .public))")
-            throw StorageDeletionFailure(failure.reason, completed: completed.values, indeterminate: failure.indeterminate, cloudReason: failure.cloudReason)
+            Self.log.error("Deletion stopped after \(done, privacy: .public) of \(total, privacy: .public): \(String(describing: failure.reason), privacy: .public) (\(String(describing: type(of: error)), privacy: .public)) origin: \(failure.origin ?? "-", privacy: .public)")
+            throw StorageDeletionFailure(failure.reason, completed: completed.values, indeterminate: failure.indeterminate, cloudReason: failure.cloudReason,
+                                         origin: failure.origin)
         }
     }
 
@@ -342,15 +383,20 @@ public actor StorageDeletionService {
             // Another item of this deletion failed: whatever has not reached the Trash stays.
             guard !stopping.contains(planID) else { throw StorageDeletionFailure(.cancelled) }
             let original = try TrashRestoreOrigin(expected.source)
-            if let location = try await trash.trashReturningURL(expected.source) {
+            let location: URL?
+            do { location = try await trash.trashReturningURL(expected.source) } catch { throw Self.failure(error, stage: "trash") }
+            if let location {
                 await undoHistory?.recordTrash(original, at: location, group: planID)
                 completed.append(expected.source)
                 // The item is already in the Trash: its receipt is written even if the operation was cancelled.
-                if let trashLibrary { try await Task.detached { try trashLibrary.record(TrashedItem(origin: original, location: location)) }.value }
+                if let trashLibrary {
+                    do { try await Task.detached { try trashLibrary.record(TrashedItem(origin: original, location: location)) }.value }
+                    catch { throw Self.failure(error, stage: "receipt") }
+                }
             } else { completed.append(expected.source) }
         } else {
             guard !stopping.contains(planID) else { throw StorageDeletionFailure(.cancelled) }
-            try await trash.trash(expected.source)
+            do { try await trash.trash(expected.source) } catch { throw Self.failure(error, stage: "trash") }
             completed.append(expected.source)
         }
     }
@@ -494,7 +540,13 @@ public actor StorageDeletionService {
         if let error = error as? StorageDeletionFailure { return error }
         if let error = error as? CloudFailure { return StorageDeletionFailure(error.reason == .cancelled ? .cancelled : .cloud, cloudReason: error.reason) }
         if error is CancellationError { return StorageDeletionFailure(.cancelled) }
-        return StorageDeletionFailure(.io)
+        return StorageDeletionFailure(.io, origin: StorageDeletionFailure.origin(of: error))
+    }
+    /// The failure of one step of a deletion; a system error in it says which step it was.
+    private static func failure(_ error: any Error, stage: String) -> StorageDeletionFailure {
+        var failure = Self.failure(error)
+        if failure.reason == .io, let origin = failure.origin { failure.origin = "\(stage): \(origin)" }
+        return failure
     }
     private static func offMain<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try cancel()
@@ -606,7 +658,7 @@ private struct DeletionLocalSnapshot: Equatable, Sendable {
         guard !LocalTransferRecovery.isProtected(url), !SecureFolderService.holdsOpenFolder(url) else { throw StorageDeletionFailure(.unsupportedEntry) }
         guard depth <= limits.depth, items.count < limits.entries else { throw StorageDeletionFailure(.limitExceeded) }
         var info = Darwin.stat()
-        guard fstatat(parentFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw StorageDeletionFailure(errno == ENOENT ? .notFound : .io) }
+        guard fstatat(parentFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw errno == ENOENT ? StorageDeletionFailure(.notFound) : StorageDeletionFailure.io("fstatat") }
         let identity = DeletionIdentity(info)
         var parentInfo = Darwin.stat()
         guard fstat(parentFD, &parentInfo) == 0, parentInfo.st_dev == identity.device else { throw StorageDeletionFailure(.unsafePath) }
@@ -623,18 +675,23 @@ private struct DeletionLocalSnapshot: Equatable, Sendable {
         defer { close(fd) }
         var opened = Darwin.stat()
         guard fstat(fd, &opened) == 0, DeletionIdentity(opened) == identity else { throw StorageDeletionFailure(.changed) }
-        guard let directory = fdopendir(dup(fd)) else { throw StorageDeletionFailure(.io) }
+        let copy = dup(fd)
+        guard copy >= 0 else { throw StorageDeletionFailure.io("dup") }
+        guard let directory = fdopendir(copy) else { let code = errno; close(copy); throw StorageDeletionFailure.io("fdopendir", code) }
         defer { closedir(directory) }
         var names: [String] = []
-        errno = 0
-        while let entry = readdir(directory) {
+        var readError: Int32 = 0
+        while true {
+            // `errno` is only this call's: cleared right before it and read right after.
+            errno = 0
+            guard let entry = readdir(directory) else { readError = errno; break }
             let child = withUnsafePointer(to: &entry.pointee.d_name) { pointer in
                 pointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
             }
             if child != "." && child != ".." { names.append(child) }
             guard names.count + items.count <= limits.entries else { throw StorageDeletionFailure(.limitExceeded) }
         }
-        guard errno == 0 else { throw StorageDeletionFailure(.io) }
+        guard readError == 0 else { throw StorageDeletionFailure.io("readdir", readError) }
         for child in names.sorted() { try walk(parentFD: fd, name: child, url: url.appendingPathComponent(child), depth: depth + 1, limits: limits, items: &items) }
         guard fstat(fd, &opened) == 0, DeletionIdentity(opened) == identity else { throw StorageDeletionFailure(.changed) }
     }

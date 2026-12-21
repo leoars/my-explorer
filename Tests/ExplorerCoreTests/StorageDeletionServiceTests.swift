@@ -57,6 +57,38 @@ final class StorageDeletionServiceTests: XCTestCase, @unchecked Sendable {
             userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))])))
         XCTAssertFalse(SystemStorageTrash.isPermissionFailure(CocoaError(.fileNoSuchFile)))
     }
+    /// A system error that becomes `.io` keeps its domains and codes for diagnosis: in the failure
+    /// thrown, never in what is encoded, and without the name of the item.
+    func testAnIOFailureKeepsWhereItCameFrom() async throws {
+        let file = try fixture().appendingPathComponent("segredo.txt"); try Data("x".utf8).write(to: file)
+        let service = StorageDeletionService(clientFactory: { _ in throw CloudFailure(.invalidConfiguration) }, trash: BrokenTrash())
+        let plan = try await service.plan(sources: [file])
+        do { _ = try await service.execute(planID: plan.id) { _ in true }; XCTFail("Expected .io") }
+        catch let failure as StorageDeletionFailure {
+            XCTAssertEqual(failure.reason, .io)
+            XCTAssertEqual(failure.origin, "trash: NSError < NSCocoaErrorDomain 512 < NSPOSIXErrorDomain 5")
+            XCTAssertTrue(String(describing: failure).contains("NSPOSIXErrorDomain 5"), "A failing test shows it")
+            let encoded = String(decoding: try JSONEncoder().encode(failure), as: UTF8.self)
+            XCTAssertFalse(encoded.contains("origin")); XCTAssertFalse(encoded.contains("NSPOSIX"))
+            XCTAssertEqual(try JSONDecoder().decode(StorageDeletionFailure.self, from: Data(encoded.utf8)).reason, .io)
+        }
+        XCTAssertEqual(StorageDeletionFailure.io("readdir", EIO).origin, "readdir errno 5")
+        // Only "unsupported" over "directory not found" is the Trash folder being created elsewhere.
+        func unsupported(_ status: Int?) -> NSError {
+            NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError,
+                    userInfo: status.map { [NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: $0)] } ?? [:])
+        }
+        XCTAssertTrue(SystemStorageTrash.isMissingTrashFolder(unsupported(-120)))
+        XCTAssertFalse(SystemStorageTrash.isMissingTrashFolder(unsupported(-43)))
+        XCTAssertFalse(SystemStorageTrash.isMissingTrashFolder(unsupported(nil)))
+        XCTAssertFalse(SystemStorageTrash.isMissingTrashFolder(CocoaError(.fileWriteNoPermission)))
+        XCTAssertNil(StorageDeletionFailure(.changed).origin)
+        // An error with nothing under it: its own domain and code.
+        let refused = StorageDeletionService(clientFactory: { _ in throw CloudFailure(.invalidConfiguration) }, trash: FailingTrash())
+        let second = try await refused.plan(sources: [file])
+        do { _ = try await refused.execute(planID: second.id) { _ in true }; XCTFail("Expected .io") }
+        catch let failure as StorageDeletionFailure { XCTAssertEqual(failure.origin, "trash: NSError < NSCocoaErrorDomain 513") }
+    }
     func testPreviewTamperCannotReplaceStoredSnapshotAndPlanCannotReplay() async throws {
         let root = try fixture(); let file = root.appendingPathComponent("a"); try Data().write(to: file)
         let service = local(); let plan = try await service.plan(sources: [file])
@@ -411,6 +443,12 @@ private actor DeletionGCS: CloudTransport {
     func download(_ request: URLRequest, to fileURL: URL, progress: CloudProgressHandler?) async throws -> CloudResponse { throw CloudFailure(.io) }
 }
 
+private struct BrokenTrash: StorageTrash {
+    func trash(_ url: URL) async throws {
+        throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [
+            NSFilePathErrorKey: url.path, NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))])
+    }
+}
 private struct FailingTrash: StorageTrash {
     func trash(_ url: URL) async throws { throw CocoaError(.fileWriteNoPermission) }
 }

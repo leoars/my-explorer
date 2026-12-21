@@ -2103,9 +2103,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.14</string>
+				<string>1.0.15</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>81</string>
+				<string>82</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>
@@ -2141,9 +2141,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.14</string>
+				<string>1.0.15</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>81</string>
+				<string>82</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>
