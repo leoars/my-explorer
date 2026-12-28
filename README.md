@@ -21,6 +21,7 @@ To install My Explorer, My Notepad, My Paint and My Calc in one go, use the [My 
 ### Navigation
 
 - Folder tree with Home, Desktop, Documents, Downloads, Pictures, Music, Videos, This Mac, Volumes, Cloud storage, Saved searches, iPhone and iPad, and Trash.
+- **iCloud Drive** and the local **Dropbox** folder have rows of their own in the tree when this Mac has them. They are the folders macOS and the Dropbox app keep on the Mac; My Explorer does not connect to either service.
 - **Favorites** and **Recent** take one row each in the tree and open their folders in the list. The list can be sorted by column or kept in the group's order, and favorites are put in order by dragging them in the list. Cloud folders can be favorites too.
 - A **Tags** section in the tree, with the system colours and the tags already seen: a click searches the Mac for the items with that tag.
 - Tabs, each with its own history, selection, sorting and filter. The new tab button sits right after the last tab.

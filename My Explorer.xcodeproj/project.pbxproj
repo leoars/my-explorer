@@ -1252,6 +1252,24 @@
 			<key>fileRef</key>
 			<string>65E06966CF71FBA18E34DB4F</string>
 		</dict>
+		<key>CA13DEC5F7C41D0D8E10E2FF</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Sources/MyExplorer/SyncedFolderFinder.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>2A0F469DCEE2DB7BF18E2188</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>CA13DEC5F7C41D0D8E10E2FF</string>
+		</dict>
 		<key>657C3A1C5F8D4CB830D38965</key>
 		<dict>
 			<key>isa</key>
@@ -1572,6 +1590,7 @@
 				<string>7266467F15DDF96A097697D1</string>
 				<string>99A7B9578BA01633B11F9287</string>
 				<string>74400DA602C9EB62D928E457</string>
+				<string>2A0F469DCEE2DB7BF18E2188</string>
 				<string>D521A24398EE1057995EA051</string>
 				<string>5311CDE952D31F4A814C6903</string>
 				<string>7EC4BE6B3A6BE3B8298B3E20</string>
@@ -1743,6 +1762,7 @@ fi
 				<string>3E28BFADB239A28A56809847</string>
 				<string>07E5A9337BDB7295EB15AAA0</string>
 				<string>65E06966CF71FBA18E34DB4F</string>
+				<string>CA13DEC5F7C41D0D8E10E2FF</string>
 				<string>657C3A1C5F8D4CB830D38965</string>
 				<string>909AC396DE22F655E0A077D6</string>
 				<string>590643D86C79F59755DB64E6</string>
@@ -2103,9 +2123,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.15</string>
+				<string>1.0.16</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>82</string>
+				<string>83</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>
@@ -2141,9 +2161,9 @@ fi
 			<key>buildSettings</key>
 			<dict>
 				<key>MARKETING_VERSION</key>
-				<string>1.0.15</string>
+				<string>1.0.16</string>
 				<key>CURRENT_PROJECT_VERSION</key>
-				<string>82</string>
+				<string>83</string>
 				<key>PRODUCT_NAME</key>
 				<string>myexplorer-cli</string>
 				<key>PRODUCT_MODULE_NAME</key>

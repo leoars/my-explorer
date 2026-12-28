@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-all}"
-if [[ "$mode" != all && "$mode" != git && "$mode" != shutdown && "$mode" != session && "$mode" != ocr && "$mode" != stability && "$mode" != buttons && "$mode" != eject && "$mode" != volumes && "$mode" != vault && "$mode" != dialogs && "$mode" != trash-undo && "$mode" != rename && "$mode" != deletion && "$mode" != search && "$mode" != address && "$mode" != zip && "$mode" != preview && "$mode" != clipboard && "$mode" != s3-drag && "$mode" != shortcuts && "$mode" != markdown && "$mode" != windows && "$mode" != macros && "$mode" != external-open && "$mode" != quick-look && "$mode" != file-commands && "$mode" != spring-loading && "$mode" != tags && "$mode" != grouping && "$mode" != network && "$mode" != webdav && "$mode" != sftp ]]; then
-  echo "Usage: $0 [all|search|address|zip|preview|git|shutdown|session|ocr|stability|buttons|eject|volumes|vault|clipboard|dialogs|deletion|rename|trash-undo|s3-drag|shortcuts|markdown|windows|macros|external-open|quick-look|file-commands|spring-loading|tags|grouping|network|webdav|sftp]" >&2
+if [[ "$mode" != all && "$mode" != git && "$mode" != shutdown && "$mode" != session && "$mode" != ocr && "$mode" != stability && "$mode" != buttons && "$mode" != eject && "$mode" != volumes && "$mode" != vault && "$mode" != dialogs && "$mode" != trash-undo && "$mode" != rename && "$mode" != deletion && "$mode" != search && "$mode" != address && "$mode" != zip && "$mode" != preview && "$mode" != clipboard && "$mode" != s3-drag && "$mode" != shortcuts && "$mode" != markdown && "$mode" != windows && "$mode" != macros && "$mode" != external-open && "$mode" != quick-look && "$mode" != file-commands && "$mode" != spring-loading && "$mode" != tags && "$mode" != grouping && "$mode" != network && "$mode" != webdav && "$mode" != sftp && "$mode" != synced-folders ]]; then
+  echo "Usage: $0 [all|search|address|zip|preview|git|shutdown|session|ocr|stability|buttons|eject|volumes|vault|clipboard|dialogs|deletion|rename|trash-undo|s3-drag|shortcuts|markdown|windows|macros|external-open|quick-look|file-commands|spring-loading|tags|grouping|network|webdav|sftp|synced-folders]" >&2
   exit 2
 fi
 if [[ "$mode" == all ]]; then
@@ -70,6 +70,10 @@ if "SMOKE FAIL:" in output or sum(line.startswith("SMOKE PASS:") for line in out
     raise SystemExit("Smoke app did not finish successfully")
 PYLOG
 }
+if [[ "$mode" == synced-folders || "$mode" == all ]]; then
+  run_smoke --smoke-test --synced-folders-smoke --directory "$fixture_root"
+  if [[ "$mode" == synced-folders ]]; then exit 0; fi
+fi
 if [[ "$mode" == s3-drag || "$mode" == all ]]; then
   run_smoke --smoke-test --s3-drag-smoke --directory "$fixture_root"
   run_smoke --smoke-test --s3-folder-smoke --directory "$fixture_root"

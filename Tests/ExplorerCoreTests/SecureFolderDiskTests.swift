@@ -150,6 +150,36 @@ final class SecureFolderDiskTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: conflict.path))
     }
 
+    /// Dropbox outside `CloudStorage`, with a stand-in home: the usual folder, and one chosen elsewhere.
+    func testDropboxIsASynchronizedLocation() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("vault-dropbox-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        func folder(_ path: String) throws -> URL {
+            let url = base.appendingPathComponent(path, isDirectory: true)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
+        func problem(_ url: URL) -> SecureFolderDiskError? {
+            do { try SecureFolderDisk.checkLocation(url, home: base.appendingPathComponent("home")); return nil }
+            catch { return error as? SecureFolderDiskError }
+        }
+        let inside = try folder("home/Dropbox/Trabalho"), alike = try folder("home/Dropbox antigo"), other = try folder("home/Projetos")
+        XCTAssertEqual(problem(inside), .synchronizedLocation)
+        XCTAssertEqual(problem(inside.deletingLastPathComponent()), .synchronizedLocation)
+        XCTAssertNil(problem(alike))
+        XCTAssertNil(problem(other))
+        let link = base.appendingPathComponent("home/Atalho")
+        try fm.createSymbolicLink(at: link, withDestinationURL: inside)
+        XCTAssertEqual(problem(link), .synchronizedLocation)
+
+        let moved = try folder("disco/Nuvem/Dropbox"), info = try folder("home/.dropbox").appendingPathComponent("info.json")
+        try JSONSerialization.data(withJSONObject: ["personal": ["path": moved.path]]).write(to: info)
+        XCTAssertEqual(problem(moved), .synchronizedLocation)
+        XCTAssertEqual(problem(moved.deletingLastPathComponent()), .synchronizedLocation)
+        XCTAssertNil(problem(other))
+    }
+
     /// Where a folder is decides before any password: synced places and the home folder itself
     /// are refused, an ordinary folder passes.
     func testLocationIsCheckedBeforeAnything() throws {

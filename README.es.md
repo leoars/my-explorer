@@ -21,6 +21,7 @@ Para instalar My Explorer, My Notepad, My Paint y My Calc de una vez, usa el [in
 ### Navegación
 
 - Árbol de carpetas con Carpeta personal, Escritorio, Documentos, Descargas, Imágenes, Música, Vídeos, Este Mac, Volúmenes, Almacenamiento en la nube, Búsquedas guardadas, iPhone y iPad y Papelera.
+- **iCloud Drive** y la carpeta local de **Dropbox** tienen filas propias en el árbol cuando existen en este Mac. Son las carpetas que macOS y la app de Dropbox mantienen en el Mac; My Explorer no se conecta a ninguno de los dos servicios.
 - **Favoritas** y **Recientes** ocupan una fila cada una en el árbol y abren sus carpetas en la lista. La lista se puede ordenar por columna o dejar en el orden del grupo, y las favoritas se ordenan arrastrándolas en la lista. Las carpetas de la nube también pueden ser favoritas.
 - Sección **Etiquetas** en el árbol, con los colores del sistema y las etiquetas ya vistas: un clic busca en el Mac los elementos con esa etiqueta.
 - Pestañas, cada una con su propio historial, selección, orden y filtro. El botón de nueva pestaña queda justo después de la última.

@@ -8,7 +8,11 @@ import Testing
 import UniformTypeIdentifiers
 @testable import ExplorerClipboard
 
+// One test at a time: nine of these tests start with a write through the shared preparation
+// executor, which admits eight pending preparations. Started together, the ninth was refused
+// whenever the executor's threads were slow to start, and its write answered false.
 @MainActor
+@Suite(.serialized)
 struct FileClipboardTests {
     private struct Fixture {
         let root: URL

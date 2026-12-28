@@ -1388,7 +1388,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             tableView.setDropRow(-1, dropOperation: .on)
         }
         return FileDrop.operation(for: FileDrop.readURLs(from: info), to: destination,
-                                  allowed: FileDrop.allowedOperations(for: info))
+                                  allowed: FileDrop.transferOperations(for: info))
     }
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation operation: NSTableView.DropOperation) -> Bool {
@@ -1404,7 +1404,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         if !locationHoldsItems && !onFolder { return false }
         let urls = FileDrop.readURLs(from: info)
         guard let destination = dropDestination(item: item, operation: operation) else { return false }
-        let action = FileDrop.operation(for: urls, to: destination, allowed: FileDrop.allowedOperations(for: info))
+        let action = FileDrop.operation(for: urls, to: destination, allowed: FileDrop.transferOperations(for: info))
         guard action == .copy || action == .move else { return false }
         FileCommands.shared.claim(self)
         return FileCommands.shared.transfer(urls, to: destination, move: action == .move)
@@ -1474,7 +1474,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         let editingAddress = (window?.firstResponder as? NSTextView)?.delegate as? NSTextField === address
         if changedTab || renderedPath != shown.explorerIdentity || !editingAddress { address.stringValue = CloudAccounts.shared.address(for: shown) }
         renderedPath = shown.explorerIdentity
-        window?.title = L10n.format("window.title", shown.isFileURL ? (shown.path == "/" ? L10n.text("tree.computer") : shown.lastPathComponent) : CloudAccounts.shared.title(for: shown))
+        window?.title = L10n.format("window.title", shown.isFileURL ? (shown.path == "/" ? L10n.text("tree.computer") : SyncedFolders.title(for: shown) ?? shown.lastPathComponent) : CloudAccounts.shared.title(for: shown))
         // No represented URL: with one, AppKit fetches the folder's icon for the title bar on the
         // main thread, and for that the system counts the folder's items. In a huge iCloud folder
         // that held the window back for seconds at every launch, and at times for good.
@@ -1584,7 +1584,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             var result: [NSView] = []
             for (index, path) in shown.enumerated() {
                 if index > 0 { result.append(ExplorerStyle.label(index == 1 && elided ? "› … ›" : "›", color: .tertiaryLabelColor)) }
-                let title = path.isFileURL ? (path.path == "/" ? L10n.text("tree.computer") : path.lastPathComponent) : CloudAccounts.shared.title(for: path)
+                let title = path.isFileURL ? (path.path == "/" ? L10n.text("tree.computer") : SyncedFolders.title(for: path) ?? path.lastPathComponent) : CloudAccounts.shared.title(for: path)
                 let button = BreadcrumbButton(title: title, target: self, action: #selector(breadcrumbClicked))
                 button.destination = path; button.isBordered = false
                 button.quiet = true
@@ -2131,7 +2131,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             proposedDropOperation.pointee = .before
         }
         return FileDrop.operation(for: FileDrop.readURLs(from: draggingInfo), to: drop.destination,
-                                  allowed: FileDrop.allowedOperations(for: draggingInfo))
+                                  allowed: FileDrop.transferOperations(for: draggingInfo))
     }
 
     func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: any NSDraggingInfo, indexPath: IndexPath,
@@ -2147,7 +2147,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         guard locationHoldsItems || onFolder, let drop = gridDrop(draggingInfo) else { return false }
         let urls = FileDrop.readURLs(from: draggingInfo)
-        let action = FileDrop.operation(for: urls, to: drop.destination, allowed: FileDrop.allowedOperations(for: draggingInfo))
+        let action = FileDrop.operation(for: urls, to: drop.destination, allowed: FileDrop.transferOperations(for: draggingInfo))
         guard action == .copy || action == .move else { return false }
         FileCommands.shared.claim(self)
         return FileCommands.shared.transfer(urls, to: drop.destination, move: action == .move)
@@ -2703,6 +2703,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
         // Refresh first: it forgets collapsed folders, and would cancel the readings retried here.
         tree.refresh()
         tree.retryFailures()
+        tree.reloadSyncedFolders()
         FolderPresence.shared.recheck()
         for tab in workspace.tabs {
             let current = tab.session.history.current.url
@@ -4004,7 +4005,7 @@ final class ExplorerWindowController: NSWindowController, NSWindowDelegate, NSTa
             #if APP_STORE
             if let denied = deniedFolders[tab.id] { url = denied }
             #endif
-            let title = url.isFileURL ? (url.path == "/" ? L10n.text("tree.computer") : url.lastPathComponent) : CloudAccounts.shared.title(for: url)
+            let title = url.isFileURL ? (url.path == "/" ? L10n.text("tree.computer") : SyncedFolders.title(for: url) ?? url.lastPathComponent) : CloudAccounts.shared.title(for: url)
             let select = TabActionButton(title: title, target: self, action: #selector(tabSelected))
             select.tabID = tab.id; select.isBordered = false
             select.lineBreakMode = .byTruncatingMiddle

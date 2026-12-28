@@ -426,7 +426,7 @@ enum SecureFolderDisk {
 
     /// Whether a folder may become a protected folder, by where it is: asked before any
     /// password, so that nothing is typed for a folder that cannot be protected.
-    static func checkLocation(_ source: URL) throws {
+    static func checkLocation(_ source: URL, home: URL = RealHome.url) throws {
         guard source.isFileURL else { throw SecureFolderDiskError.unsupportedLocation }
         let folder = source.standardizedFileURL
         let resolved = folder.resolvingSymlinksInPath().standardizedFileURL
@@ -442,10 +442,23 @@ enum SecureFolderDisk {
         }
         // The Desktop and Documents kept by iCloud, or anything else a provider syncs.
         if fm.isUbiquitousItem(at: folder) { throw SecureFolderDiskError.synchronizedLocation }
+        try checkDropbox(resolved, home: home)
         let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().pathComponents
         guard !home.starts(with: resolved.pathComponents), folder.pathExtension != "myexplorervault",
               !resolved.pathComponents.contains(where: { $0.lowercased().hasSuffix(".myexplorervault") }) else {
             throw SecureFolderDiskError.unsupportedLocation
+        }
+    }
+
+    /// The Dropbox app keeps its folder outside `CloudStorage` too (`~/Dropbox`, or any place the
+    /// person chose): not the folder, nothing in it, nor a folder that holds it. The home folder
+    /// and those above it have their own refusal.
+    private static func checkDropbox(_ folder: URL, home: URL) throws {
+        let path = folder.pathComponents
+        guard !home.resolvingSymlinksInPath().pathComponents.starts(with: path) else { return }
+        for dropbox in SyncedFolders.find(.dropbox, home: home) {
+            let synced = dropbox.url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            if path.starts(with: synced) || synced.starts(with: path) { throw SecureFolderDiskError.synchronizedLocation }
         }
     }
 

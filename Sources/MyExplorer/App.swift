@@ -1447,6 +1447,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NSApp.terminate(nil)
                     return
                 }
+                if arguments.contains("--synced-folders-smoke") {
+                    try await testSyncedFolders(root: root, browser: controller)
+                    print("SMOKE PASS: iCloud Drive and Dropbox appear in the tree when the app comes back, open, follow the list, show their names in Recent, are copied and not moved by a drag, are selected when they turn up under the open folder, keep what is open and go away with their folders")
+                    NSApp.terminate(nil)
+                    return
+                }
                 if arguments.contains("--shortcuts-smoke") {
                     try await testFolderShortcuts(root: root, browser: controller)
                     print("SMOKE PASS: favorite and recent groups as single tree rows, context menus, Navigate menu with Control+1, stable recent order, the two groups opened in the list, column sort and default order, favorites put in order in the list, options and excluded places")
@@ -6620,6 +6626,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         try await Task.sleep(for: .seconds(2))
         guard server.connections == connections else { throw SmokeFailure.failed("The HTML page reached the network after its preview closed") }
         _ = html
+    }
+
+    /// iCloud Drive and Dropbox in the tree, with stand-in folders inside the fixture home.
+    private func testSyncedFolders(root: URL, browser: ExplorerWindowController) async throws {
+        let tree = browser.tree, outline = tree.outline, manager = FileManager.default
+        func node(_ title: String) -> FolderNode? {
+            (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? FolderNode }.first { outline.level(forItem: $0) == 0 && $0.title == title }
+        }
+        func comeBack() { NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp) }
+        try await waitForListing(browser)
+        guard node("iCloud Drive") == nil, node("Dropbox") == nil else { throw SmokeFailure.failed("Synced folders shown without their folders") }
+        let library = root.appendingPathComponent("Library"), dropbox = root.appendingPathComponent("Dropbox")
+        let drive = library.appendingPathComponent("Mobile Documents/com~apple~CloudDocs"), inside = dropbox.appendingPathComponent("Work/Plans")
+        try manager.createDirectory(at: drive, withIntermediateDirectories: true)
+        try manager.createDirectory(at: inside, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: library); try? manager.removeItem(at: dropbox) }
+        let selected = (outline.item(atRow: outline.selectedRow) as? FolderNode)?.url
+        comeBack()
+        try await waitForCondition("synced folders in the tree") { node("iCloud Drive") != nil && node("Dropbox") != nil }
+        guard let driveNode = node("iCloud Drive"), let dropboxNode = node("Dropbox"), let videos = node(L10n.text("tree.videos")), let computer = node(L10n.text("tree.computer")) else {
+            throw SmokeFailure.failed("Missing places")
+        }
+        let rows = [videos, driveNode, dropboxNode, computer].map { outline.row(forItem: $0) }
+        guard rows == rows.sorted(), (outline.item(atRow: outline.selectedRow) as? FolderNode)?.url == selected else {
+            throw SmokeFailure.failed("Synced folders out of place, or the selection moved: \(rows)")
+        }
+        guard tree.isPlace(drive), tree.isPlace(dropbox) else { throw SmokeFailure.failed("Synced folders are not protected places") }
+
+        // A click opens it, and its own name shows instead of the one on disk.
+        outline.selectRowIndexes(IndexSet(integer: outline.row(forItem: driveNode)), byExtendingSelection: false)
+        try await waitForCondition("iCloud Drive opened") { browser.session.history.current.url.explorerIdentity == drive.explorerIdentity && !browser.session.isLoading }
+        try await waitForCondition("iCloud Drive in the title") { browser.window?.title.contains("iCloud Drive") == true }
+        guard (browser.breadcrumbs.arrangedSubviews.compactMap { $0 as? BreadcrumbButton }).last?.title == "iCloud Drive",
+              browser.address.stringValue == drive.path else { throw SmokeFailure.failed("iCloud Drive's name in the trail, or its path in the address") }
+
+        // Recent lists it by its name.
+        let recents = try await FolderShortcutGroup.entries(for: [drive], missing: [])
+        guard recents.map({ $0.displayName(showExtensions: false) }) == ["iCloud Drive"] else { throw SmokeFailure.failed("iCloud Drive's name in Recent") }
+
+        // Dragged from the tree, the place itself is only copied; a folder inside it still moves.
+        let board = NSPasteboard(name: NSPasteboard.Name("MyExplorer.SyncedFolders.\(UUID())"))
+        defer { board.releaseGlobally() }
+        for (folder, moves) in [(dropbox, false), (drive, false), (inside, true)] {
+            board.clearContents()
+            board.writeObjects([folder as NSURL])
+            let drag = SmokeDraggingInfo(pasteboard: board, window: browser.window, source: outline)
+            let operation = FileDrop.operation(for: FileDrop.readURLs(from: drag), to: root.appendingPathComponent("Downloads"),
+                                               allowed: FileDrop.transferOperations(for: drag), modifiers: [])
+            guard operation == (moves ? .move : .copy) else { throw SmokeFailure.failed("Dragging \(folder.lastPathComponent): \(operation)") }
+        }
+
+        // A branch open under Dropbox stays open when the other place goes away.
+        outline.expandItem(dropboxNode)
+        try await waitForCondition("Dropbox branch open") { outline.isItemExpanded(dropboxNode) && dropboxNode.children?.first?.title == "Work" }
+        browser.navigate(.visit(dropbox))
+        try await waitForCondition("Dropbox selected in the tree") { outline.item(atRow: outline.selectedRow) as? FolderNode === dropboxNode }
+        try manager.removeItem(at: library)
+        comeBack()
+        try await waitForCondition("iCloud Drive gone from the tree") { node("iCloud Drive") == nil }
+        // It comes back while the list is in it: the tree goes from the folder on the way to its row.
+        try manager.createDirectory(at: drive, withIntermediateDirectories: true)
+        browser.navigate(.visit(drive))
+        try await waitForCondition("in iCloud Drive without a row") { browser.session.history.current.url.explorerIdentity == drive.explorerIdentity && !browser.session.isLoading }
+        comeBack()
+        try await waitForCondition("iCloud Drive selected when it turns up") {
+            node("iCloud Drive").map { outline.item(atRow: outline.selectedRow) as? FolderNode === $0 } == true
+        }
+        browser.navigate(.visit(dropbox))
+        try await waitForCondition("Dropbox selected again") { outline.item(atRow: outline.selectedRow) as? FolderNode === dropboxNode }
+        try manager.removeItem(at: library)
+        comeBack()
+        try await waitForCondition("iCloud Drive gone again") { node("iCloud Drive") == nil }
+        guard node("Dropbox") === dropboxNode, outline.isItemExpanded(dropboxNode), outline.item(atRow: outline.selectedRow) as? FolderNode === dropboxNode else {
+            throw SmokeFailure.failed("Dropbox lost its branch or its selection")
+        }
+        browser.navigate(.visit(root))
+        try await waitForCondition("back at the fixture") { browser.session.history.current.url.explorerIdentity == root.explorerIdentity && !browser.session.isLoading }
+        try manager.removeItem(at: dropbox)
+        comeBack()
+        try await waitForCondition("Dropbox gone from the tree") { node("Dropbox") == nil }
     }
 
     private func testFolderShortcuts(root: URL, browser: ExplorerWindowController) async throws {

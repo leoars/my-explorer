@@ -21,6 +21,7 @@ Per installare My Explorer, My Notepad, My Paint e My Calc in una volta sola, us
 ### Navigazione
 
 - Albero delle cartelle con Cartella personale, Scrivania, Documenti, Download, Immagini, Musica, Video, Questo Mac, Volumi, Archiviazione cloud, Ricerche salvate, iPhone e iPad e Cestino.
+- **iCloud Drive** e la cartella locale di **Dropbox** hanno righe proprie nell’albero quando sono presenti su questo Mac. Sono le cartelle che macOS e l’app Dropbox mantengono sul Mac; My Explorer non si collega a nessuno dei due servizi.
 - **Preferite** e **Recenti** occupano una riga ciascuna nell’albero e aprono le loro cartelle nell’elenco. L’elenco si può ordinare per colonna o lasciare nell’ordine del gruppo, e le preferite si riordinano trascinandole nell’elenco. Anche le cartelle cloud possono essere preferite.
 - Una sezione **Tag** nell’albero, con i colori del sistema e i tag già visti: un clic cerca sul Mac gli elementi con quel tag.
 - Schede, ciascuna con cronologia, selezione, ordinamento e filtro propri. Il pulsante per una nuova scheda si trova subito dopo l’ultima.

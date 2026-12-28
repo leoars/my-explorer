@@ -19,6 +19,16 @@ enum FileDrop {
         if isInternal(info) { return info.draggingSourceOperationMask }
         return info.draggingSourceOperationMask.intersection(.copy)
     }
+    /// What a drop that transfers the files themselves may do: a place of the tree (Documents,
+    /// iCloud Drive, Dropbox) is copied, never moved from where it is. Not for drops that only
+    /// change shortcuts, as putting the favorites in order.
+    static func transferOperations(for info: any NSDraggingInfo) -> NSDragOperation {
+        let allowed = allowedOperations(for: info)
+        guard allowed.contains(.move),
+              let tree = ((info.draggingSource as? NSView)?.window?.windowController as? ExplorerWindowController)?.tree,
+              readURLs(from: info).contains(where: tree.isPlace) else { return allowed }
+        return allowed.intersection(.copy)
+    }
     static func operation(for urls: [URL], to destination: URL, allowed: NSDragOperation,
                           modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> NSDragOperation {
         guard !urls.isEmpty else { return [] }

@@ -223,9 +223,9 @@
 "deletion.partial" = "Deletion was interrupted. Some items may have been deleted. Refresh the listing to check.";
 "deletion.changed" = "The items have changed since the plan was prepared. Prepare the deletion again.";
 "deletion.permission_denied" = "You don’t have permission to move these items to the Trash.";
-"deletion.privacy_denied" = "macOS didn’t let My Explorer move these items to the Trash. To delete items in iCloud Drive and other protected places, turn on My Explorer in System Settings › Privacy & Security › Full Disk Access. If it is already on, turn it off and on again: macOS may have kept the permission for another version of the app.";
+"deletion.privacy_denied" = "macOS didn’t let My Explorer move these items to the Trash. To delete items in iCloud Drive and other protected places, turn on My Explorer in System Settings › Privacy & Security › Full Disk Access.\n\nIf it already appears on, the permission may have been saved for another copy of the app and not apply to this one. Turning it off and on doesn’t help: select My Explorer in the list, click “−”, and add it again with “+”, choosing the copy you use. Then reopen My Explorer.";
 "fda.check.title" = "My Explorer doesn’t have Full Disk Access";
-"fda.check.detail" = "Without it, macOS doesn’t let My Explorer delete items in iCloud Drive or see everything in the Trash and other protected places. To turn it on, open System Settings › Privacy & Security › Full Disk Access and switch on My Explorer. If it already appears on, remove it from the list and add it again: macOS may have kept the permission for another version of the app.";
+"fda.check.detail" = "Without it, macOS doesn’t let My Explorer delete items in iCloud Drive or see everything in the Trash and other protected places. To turn it on, open System Settings › Privacy & Security › Full Disk Access and switch on My Explorer.\n\nIf it already appears on, the permission may have been saved for another copy of the app and not apply to this one. Turning it off and on doesn’t help: select My Explorer in the list, click “−”, and add it again with “+”, choosing the copy you use. Then reopen My Explorer.";
 "fda.check.dont_check" = "Don’t check again";
 "cloud.empty" = "No connections configured. Use View → Manage connections.";
 

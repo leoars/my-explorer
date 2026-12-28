@@ -21,6 +21,7 @@ Para instalar o My Explorer, o My Notepad, o My Paint e o My Calc de uma vez, us
 ### Navegação
 
 - Árvore de pastas com Pasta pessoal, Área de Trabalho, Documentos, Downloads, Imagens, Música, Vídeos, Este Mac, Volumes, Armazenamento em nuvem, Buscas salvas, iPhone e iPad e Lixeira.
+- O **iCloud Drive** e a pasta local do **Dropbox** têm linhas próprias na árvore quando existem neste Mac. São as pastas que o macOS e o app do Dropbox mantêm no Mac; o My Explorer não se conecta a nenhum dos dois serviços.
 - **Favoritas** e **Recentes** ocupam uma linha cada na árvore e abrem as pastas na lista. A lista pode ser ordenada por coluna ou ficar na ordem do grupo, e as favoritas são postas em ordem arrastando na lista. Pastas da nuvem também podem ser favoritas.
 - Seção **Etiquetas** na árvore, com as cores do sistema e as etiquetas já vistas: um clique procura no Mac os itens daquela etiqueta.
 - Abas, cada uma com histórico, seleção, ordenação e filtro próprios. O botão de nova aba fica logo depois da última.

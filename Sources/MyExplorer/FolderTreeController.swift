@@ -128,7 +128,16 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// The recent folders in the order the list shows them (`FolderShortcutGroup.recents`): a folder
     /// opened again keeps its place while the app runs; nil before any tree was built.
     private(set) static var recentsAsShown: [URL]?
-    private var roots: [FolderNode] { shortcutsShown + fixedRoots }
+    /// How many of the fixed places are folders of the person, above the computer.
+    private static let personalPlaces = 7
+    /// iCloud Drive and the Dropbox folder, when this Mac has them: after the person's own folders.
+    private var syncedShown: [FolderNode] = []
+    private let home: URL
+    private var roots: [FolderNode] {
+        shortcutsShown + fixedRoots.prefix(Self.personalPlaces) + syncedShown + fixedRoots.dropFirst(Self.personalPlaces)
+    }
+    /// The folder the list last showed, for the places that turn up after it.
+    private var lastShown: URL?
     private let mobileRoot = FolderNode(url: URL(string: "myexplorer-devices:///")!, title: L10n.text("devices.title"), symbol: "iphone", isGroup: true)
     private var mobileDevices: AppleMobileDevices?
     var onSavedSearch: ((ExplorerSavedSearch) -> Void)?
@@ -165,6 +174,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
 
     init(home: URL) {
+        self.home = home
         cloudRoot = FolderNode(url: URL(string: "myexplorer-cloud:///")!, title: L10n.text("cloud.title"), symbol: "cloud.fill", isGroup: true)
         fixedRoots = [
             FolderNode(url: home, title: L10n.text("tree.home"), symbol: "house"),
@@ -210,10 +220,16 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         networkBrowser.onChange = { [weak self] discovery, state in self?.showNetwork(discovery.servers, state: state) }
         showNetwork([], state: .searching)
         reloadShortcuts()
+        // What another window already found shows at once.
+        showSyncedFolders(SyncedFolderFinder.shared.folders(home: home))
+        NotificationCenter.default.addObserver(self, selector: #selector(syncedFoldersChanged), name: SyncedFolderFinder.didChange, object: nil)
+        reloadSyncedFolders()
         CloudAccounts.shared.onChange = { [weak self] in self?.reloadCloudConnections() }
         NotificationCenter.default.addObserver(self, selector: #selector(seenTagsChanged), name: SeenTags.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(shortcutsChanged), name: FolderShortcuts.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(presenceChanged), name: FolderPresence.didChange, object: nil)
+        // The person may have turned iCloud Drive on, or installed Dropbox, in the meantime.
+        NotificationCenter.default.addObserver(self, selector: #selector(applicationBecameActive), name: NSApplication.didBecomeActiveNotification, object: nil)
     }
 
     @objc private func shortcutsChanged(_ notification: Notification) {
@@ -222,6 +238,48 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
 
     @objc private func presenceChanged(_ notification: Notification) { reloadShortcuts() }
+
+    @objc private func applicationBecameActive(_ notification: Notification) { reloadSyncedFolders() }
+
+    /// Looks for iCloud Drive and Dropbox again; the answer comes with a notification.
+    func reloadSyncedFolders() { SyncedFolderFinder.shared.look(home: home) }
+
+    @objc private func syncedFoldersChanged(_ notification: Notification) {
+        showSyncedFolders(SyncedFolderFinder.shared.folders(home: home))
+    }
+
+    /// A place that is still there keeps its node, and with it what is open under it.
+    private func showSyncedFolders(_ found: [SyncedFolder]) {
+        guard found.map(\.url.explorerIdentity) != syncedShown.map(\.url.explorerIdentity)
+            || found.map(\.title) != syncedShown.map(\.title) else { return }
+        let nodes = found.map { folder in
+            let node = syncedShown.first { $0.url.explorerIdentity == folder.url.explorerIdentity }
+                ?? FolderNode(url: folder.url, symbol: folder.service == .dropbox ? "cloud.dropbox" : "cloud.fill")
+            node.title = folder.title
+            return node
+        }
+        for node in syncedShown where !nodes.contains(where: { $0 === node }) { node.stopObserving() }
+        let added = nodes.filter { node in !syncedShown.contains { $0 === node } }
+        changeRoots { syncedShown = nodes }
+        // The folder open in the list may be in a place that only now has a row: until then the tree
+        // could only select nothing, or a folder on the way to it.
+        guard let lastShown, lastShown.isFileURL, added.contains(where: { Self.contains($0.url, lastShown) }) else { return }
+        let selected = outline.item(atRow: outline.selectedRow) as? FolderNode
+        if selected.map({ !$0.isGroup && !$0.isVirtual && $0.url.isFileURL && Self.contains($0.url, lastShown) }) ?? true { show(lastShown) }
+    }
+
+    /// Changes which places are at the top of the tree, keeping the selection.
+    private func changeRoots(_ change: () -> Void) {
+        let selectedNode = outline.item(atRow: outline.selectedRow) as? FolderNode
+        let selectedURL = selectedNode?.url
+        selecting = true
+        change()
+        // Before the tree is on screen it has no rows to redo; reloading the whole outline then
+        // would also leave its one column at its first, narrow width.
+        if outline.window != nil { outline.reloadData() } else { outline.reloadItem(nil, reloadChildren: true) }
+        selecting = false
+        restoreSelection(selectedNode, url: selectedURL)
+    }
 
     /// Shows or hides the two groups as the preferences say.
     ///
@@ -237,15 +295,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         // An empty favorites group stays, as the place to drop folders on; an empty recents one goes.
         let shown = (shortcuts.showFavorites ? [favoritesRoot] : []) + (shortcuts.showRecents && !recents.isEmpty ? [recentsRoot] : [])
         guard shown.map(ObjectIdentifier.init) != shortcutsShown.map(ObjectIdentifier.init) else { return }
-        let selectedNode = outline.item(atRow: outline.selectedRow) as? FolderNode
-        let selectedURL = selectedNode?.url
-        selecting = true
-        shortcutsShown = shown
-        // Before the tree is on screen it has no rows to redo; reloading the whole outline then
-        // would also leave its one column at its first, narrow width.
-        if outline.window != nil { outline.reloadData() } else { outline.reloadItem(nil, reloadChildren: true) }
-        selecting = false
-        restoreSelection(selectedNode, url: selectedURL)
+        changeRoots { shortcutsShown = shown }
     }
 
     /// Selects again, after a branch was read again, the row that was selected: the same node
@@ -263,6 +313,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// the window back.
     static func displayName(_ url: URL) -> String {
         if url.path == "/" { return L10n.text("tree.computer") }
+        if let title = SyncedFolders.title(for: url) { return title }
         let home = RealHome.url.standardizedFileURL.path
         guard url.path.hasPrefix(home + "/") || url.path == home else { return url.lastPathComponent }
         let name = FileManager.default.displayName(atPath: url.path)
@@ -300,7 +351,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
 
     /// Whether the folder is one of the places at the top of the tree (the home folder, Documents...).
     func isPlace(_ url: URL) -> Bool {
-        fixedRoots.contains { !$0.isGroup && $0.url.isFileURL && $0.url.explorerIdentity == url.explorerIdentity }
+        (fixedRoots + syncedShown).contains { !$0.isGroup && $0.url.isFileURL && $0.url.explorerIdentity == url.explorerIdentity }
     }
 
     func saveSearch(_ search: ExplorerSavedSearch) throws {
@@ -609,6 +660,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         outline.reloadData()
         selecting = false
         reloadShortcuts()
+        reloadSyncedFolders()
     }
 
     func relocalize() {
@@ -633,6 +685,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     /// Follows the folder open in the list: selects it and, when the option is on, first opens the
     /// branches that lead to it.
     func show(_ url: URL) {
+        lastShown = url
         // A folder can appear in several branches. Keep the selected occurrence when it
         // already represents the open folder.
         if let selected = outline.item(atRow: outline.selectedRow) as? FolderNode,
@@ -749,7 +802,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.isLockedSecureFolder else { return [] }
         outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return FileDrop.operation(for: FileDrop.readURLs(from: info), to: node.url,
-                                  allowed: FileDrop.allowedOperations(for: info))
+                                  allowed: FileDrop.transferOperations(for: info))
     }
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         if (item as? FolderNode) === trashRoot {
@@ -767,7 +820,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         }
         guard let node = item as? FolderNode, !node.isGroup, !node.isVirtual, !node.isLockedSecureFolder else { return false }
         let urls = FileDrop.readURLs(from: info)
-        let action = FileDrop.operation(for: urls, to: node.url, allowed: FileDrop.allowedOperations(for: info))
+        let action = FileDrop.operation(for: urls, to: node.url, allowed: FileDrop.transferOperations(for: info))
         guard action == .copy || action == .move else { return false }
         FileCommands.shared.claim(outlineView.window?.windowController as? ExplorerWindowController)
         return FileCommands.shared.transfer(urls, to: node.url, move: action == .move)
@@ -1017,7 +1070,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         case "externaldrive": icon = .disk
         case "trash": icon = .trash
         case "cloud.s3": icon = .cloudOrange
-        case "cloud.azure": icon = .cloudBlue
+        case "cloud.azure", "cloud.dropbox": icon = .cloudBlue
         case "cloud.gcs": icon = .cloudGreen
         case "cloud.sftp": icon = .computer
         case "cloud.fill": icon = .cloud

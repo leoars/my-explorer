@@ -270,7 +270,8 @@ final class GitStatusServiceTests: XCTestCase, @unchecked Sendable {
         let timeout = await GitStatusService(executableURL: slow, processTimeout: 0.05).inspect(directory: repo)
         guard case .failed(.timedOut) = timeout else { return XCTFail("Expected deadline, got \(timeout)") }
         let noisy = try executable("exec /usr/bin/yes X", in: try fixture())
-        let oversized = await GitStatusService(executableURL: noisy, outputLimit: 1024).inspect(directory: repo)
+        // The limit is under test here, not the deadline: a busy Mac may take seconds to start the script.
+        let oversized = await GitStatusService(executableURL: noisy, processTimeout: 15, outputLimit: 1024).inspect(directory: repo)
         guard case .skipped(.resourceLimit) = oversized else { return XCTFail("Expected bounded output, got \(oversized)") }
         let service = GitStatusService(executableURL: slow)
         let pending = Task { await service.inspect(directory: repo) }

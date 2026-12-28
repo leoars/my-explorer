@@ -21,6 +21,7 @@ Um My Explorer, My Notepad, My Paint und My Calc auf einmal zu installieren, nut
 ### Navigation
 
 - Ordnerbaum mit Benutzerordner, Schreibtisch, Dokumente, Downloads, Bilder, Musik, Videos, Dieser Mac, Volumes, Cloud-Speicher, Gesicherte Suchen, iPhone und iPad sowie Papierkorb.
+- **iCloud Drive** und der lokale **Dropbox**-Ordner haben eigene Zeilen im Ordnerbaum, wenn sie auf diesem Mac vorhanden sind. Es sind die Ordner, die macOS und die Dropbox-App auf dem Mac führen; My Explorer verbindet sich mit keinem der beiden Dienste.
 - **Favoriten** und **Zuletzt geöffnet** belegen im Baum je eine Zeile und öffnen ihre Ordner in der Liste. Die Liste lässt sich nach Spalten sortieren oder in der Reihenfolge der Gruppe lassen, und Favoriten werden durch Ziehen in der Liste geordnet. Auch Cloud-Ordner können Favoriten sein.
 - Ein Bereich **Tags** im Baum, mit den Systemfarben und den bereits gesehenen Tags: Ein Klick sucht auf dem Mac nach den Objekten mit diesem Tag.
 - Tabs, jeder mit eigenem Verlauf, eigener Auswahl, Sortierung und eigenem Filter. Die Taste für einen neuen Tab steht direkt hinter dem letzten Tab.

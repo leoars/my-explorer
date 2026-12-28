@@ -21,6 +21,7 @@ Pour installer My Explorer, My Notepad, My Paint et My Calc en une seule fois, u
 ### Navigation
 
 - Arborescence des dossiers avec Dossier personnel, Bureau, Documents, Téléchargements, Images, Musique, Vidéos, Ce Mac, Volumes, Stockage cloud, Recherches enregistrées, iPhone et iPad et Corbeille.
+- **iCloud Drive** et le dossier local de **Dropbox** ont chacun leur ligne dans l’arborescence lorsqu’ils existent sur ce Mac. Ce sont les dossiers que macOS et l’app Dropbox conservent sur le Mac ; My Explorer ne se connecte à aucun des deux services.
 - **Favoris** et **Récents** occupent chacun une ligne dans l’arborescence et ouvrent leurs dossiers dans la liste. La liste peut être triée par colonne ou garder l’ordre du groupe, et les favoris se réordonnent en les faisant glisser dans la liste. Les dossiers cloud peuvent aussi être des favoris.
 - Une section **Tags** dans l’arborescence, avec les couleurs du système et les étiquettes déjà vues : un clic cherche sur le Mac les éléments portant cette étiquette.
 - Des onglets, chacun avec son historique, sa sélection, son tri et son filtre. Le bouton de nouvel onglet se trouve juste après le dernier.

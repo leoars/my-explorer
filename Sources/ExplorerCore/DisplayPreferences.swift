@@ -58,6 +58,7 @@ extension FileEntry {
     public func displayName(showExtensions: Bool) -> String {
         // A locked protected folder never shows its package's extension.
         if isLockedSecureFolder, SecureFolderService.isVault(url) { return SecureFolderService.folderName(ofVault: url) }
+        if isDirectory, let title = SyncedFolders.title(for: url) { return title }
         guard !showExtensions, !canNavigate,
               let dot = name.lastIndex(of: "."), dot != name.startIndex,
               name.index(after: dot) != name.endIndex else { return name }
